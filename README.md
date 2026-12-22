@@ -38,6 +38,19 @@ Claude Code, Codex and Antigravity only plan: they get no tools of their own, ru
 
 **Thinking** sets how long the model thinks before each step. Automatic is quick, and thinks longer after something went wrong.
 
+## Working in the background (macOS)
+
+Settings > Desktop > **Where it works** chooses between your screen, with your mouse and keyboard, and the background. In the background the agent works in one window that can stay behind yours, with a cursor of its own. Your pointer, keyboard and front app stay yours. It pauses only when you use the app it is working in. Pressing Esc twice still stops it.
+
+**Picture in picture** is a small live view of that window. Drag it anywhere, resize it from its edges, use the arrow to bring the real window to the front, or close it for the rest of the task. It can also be shown for every task, or never. Its pictures are not saved.
+
+Limits:
+
+- Some apps, such as games, only react when they are in front. Use your screen for those.
+- Browsers stop drawing a window that is covered completely. The app moves such a window just far enough to leave a sliver uncovered, and puts it back afterwards. If there is no free spot, or the window is on another desktop, the agent is told that its screenshot may be old.
+- If an app puts itself in front, the one you were using goes back there.
+- Input to a window behind others uses system calls that Apple does not document. An update of macOS may break it. Working on your screen does not depend on them.
+
 ## Planner and diagnostics
 
 The app keeps an OpenCode server and session ready without requesting a generation on startup. It creates a planner profile in `~/.openvelocity/opencode-sandbox/planner/opencode.jsonc` on first use. Its tool permissions are set to deny. The engine handles desktop actions and invokes web research separately. Existing planner files are preserved. Tested with OpenCode v2.4.2. Each round sends a fresh screenshot of the display being worked on to the selected model, if that model accepts images (OpenCode reports this per model). OpenCode screenshots use a one-off session that is deleted after the reply. Before reporting success on a multi-step task, a second, skeptical model call compares a fresh screenshot with the request. If something is missing, the agent continues; if doubts remain after two attempts, it says so. Web lookups run in the background alongside on-screen actions. The agent is told never to solve CAPTCHAs: it uses another source or asks you. OpenVelocity's own windows are left out of these screenshots, and clicks pass through them while it acts. Set `screenshotWidth` in `~/.openvelocity/config.json` to change the width (default 1280) or to 0 to send none. Element positions are converted to the screenshot's pixels, so the model works in one coordinate system. Ordinary steps use the model's quickest reasoning level (`variants` in `engine/providers.json`); it thinks longer after something went wrong. After text or drawings were entered, a second short model call checks the screenshot while the next step is planned. If something is wrong, that is put right first, and after three problems in a row the agent stops and asks. A request that seems stuck is sent again after `hedgeMs` (default 25000, 0 = off). Each round shows whether a screenshot was sent.

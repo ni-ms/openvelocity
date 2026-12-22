@@ -3,9 +3,9 @@ import ReactDOM from "react-dom/client";
 import { post } from "./api";
 import "./theme.css";
 
-// Two windows share this page. Each loads only its own code.
+// Three windows share this page. Each loads only its own code.
 const mode = location.hash.replace("#", "");
-const load: Promise<{ default: ComponentType }> = mode === "overlay" ? import("./Overlay") : import("./Pill");
+const load: Promise<{ default: ComponentType }> = mode === "overlay" ? import("./Overlay") : mode === "pip" ? import("./Pip") : import("./Pill");
 
 // Send any error in this window to the engine's log file.
 const report = (event: string, data: Record<string, unknown>) => post("/api/log", { event, level: "error", window: mode || "pill", data }).catch(() => {});
@@ -19,7 +19,7 @@ class Recover extends React.Component<{ children: React.ReactNode }, { failed: b
   componentDidCatch(e: Error) { report("crash", { message: e.message, stack: e.stack }); }
   render() {
     if (!this.state.failed) return this.props.children;
-    if (mode === "overlay") return null;
+    if (mode === "overlay" || mode === "pip") return null;
     return <div className="crash" role="alert"><span>The panel ran into a problem.</span><button className="gbtn" onClick={() => location.reload()}>Reload</button></div>;
   }
 }

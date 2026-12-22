@@ -49,6 +49,15 @@ export function Logo({ size = 24 }: { size?: number }) {
   );
 }
 
+/** The agent's own cursor. Its tip is at 2,2 of 24. */
+export function Pointer({ color, size = 28 }: { color: string; size?: number }) {
+  return (
+    <svg className="pointer" width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M5.1 2.3 21.2 9.2c1.7.7 1.6 3.1-.1 3.7l-5.6 1.8a2 2 0 0 0-1.3 1.3l-1.9 5.6c-.6 1.7-3 1.8-3.7.1L2.3 5.1C1.5 3.3 3.3 1.5 5.1 2.3Z" fill={color} stroke="#fff" strokeWidth="1.8" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 export function Grip({ onMouseDown }: { onMouseDown: (e: React.MouseEvent) => void }) {
   const dots: ReactNode[] = [2, 7, 12].flatMap(y => [2, 6].map(x => <circle key={`${x}${y}`} cx={x} cy={y} r="1.3" />));
   return (

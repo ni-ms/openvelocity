@@ -172,18 +172,59 @@ fn fit_pill(app: tauri::AppHandle, w: f64, h: f64) -> Result<Anchor, String> {
 /// there, let the click through to the app below. Without an area, the window takes clicks again.
 #[tauri::command]
 fn make_way(app: tauri::AppHandle, area: Option<[f64; 4]>) -> Result<bool, String> {
-    let pill = app.get_webview_window("pill").ok_or("no pill")?;
-    let covered = match area {
-        None => false,
-        Some([x1, y1, x2, y2]) => {
-            let sf = pill.scale_factor().map_err(|e| e.to_string())?;
-            let at = pill.outer_position().map_err(|e| e.to_string())?.to_logical::<f64>(sf);
-            let size = pill.outer_size().map_err(|e| e.to_string())?.to_logical::<f64>(sf);
-            x2 >= at.x && x1 <= at.x + size.width && y2 >= at.y && y1 <= at.y + size.height
+    let mut any = false;
+    for w in ["pill", "pip"].into_iter().filter_map(|name| app.get_webview_window(name)) {
+        let covered = match area {
+            None => false,
+            Some([x1, y1, x2, y2]) => {
+                let sf = w.scale_factor().map_err(|e| e.to_string())?;
+                let at = w.outer_position().map_err(|e| e.to_string())?.to_logical::<f64>(sf);
+                let size = w.outer_size().map_err(|e| e.to_string())?.to_logical::<f64>(sf);
+                x2 >= at.x && x1 <= at.x + size.width && y2 >= at.y && y1 <= at.y + size.height
+            }
+        };
+        w.set_ignore_cursor_events(covered).map_err(|e| e.to_string())?;
+        any |= covered;
+    }
+    Ok(any)
+}
+
+/// Where the picture-in-picture window was left, and how wide: it comes back there while the app runs.
+static PIP_AT: Mutex<Option<(f64, f64, f64)>> = Mutex::new(None);
+
+/// Picture in picture: a small window of its own, made when it is needed and closed afterwards. It never
+/// takes the keyboard by opening.
+#[tauri::command]
+async fn show_pip(app: tauri::AppHandle, on: bool) -> Result<(), String> {
+    let open = app.get_webview_window("pip");
+    if on == open.is_some() { return Ok(()); }
+    if let Some(w) = open {
+        if let (Ok(sf), Ok(at), Ok(size)) = (w.scale_factor(), w.outer_position(), w.outer_size()) {
+            let (at, size) = (at.to_logical::<f64>(sf), size.to_logical::<f64>(sf));
+            *PIP_AT.lock().unwrap() = Some((at.x, at.y, size.width));
         }
-    };
-    pill.set_ignore_cursor_events(covered).map_err(|e| e.to_string())?;
-    Ok(covered)
+        return w.destroy().map_err(|e| e.to_string());
+    }
+    let screen = app.primary_monitor().ok().flatten().map(|m| m.size().to_logical::<f64>(m.scale_factor()).width).unwrap_or(1440.0);
+    let (x, y, width) = PIP_AT.lock().unwrap().unwrap_or((screen - 376.0, 48.0, 360.0));
+    let w = WebviewWindowBuilder::new(&app, "pip", WebviewUrl::App("index.html#pip".into()))
+        .title("OpenVelocity picture in picture")
+        .transparent(true).decorations(false).shadow(false).always_on_top(true).skip_taskbar(true)
+        .resizable(true).min_inner_size(220.0, 120.0).focused(false).visible_on_all_workspaces(true)
+        .position(x, y).inner_size(width, width * 0.65 + 34.0)
+        .build().map_err(|e| e.to_string())?;
+    let front = w.clone();
+    w.run_on_main_thread(move || harden_window(&front, 101)).map_err(|e| e.to_string())
+}
+
+/// Give the picture the shape of the window it shows.
+#[tauri::command]
+fn fit_pip(app: tauri::AppHandle, w: f64, h: f64) -> Result<(), String> {
+    let pip = app.get_webview_window("pip").ok_or("no picture")?;
+    let sf = pip.scale_factor().map_err(|e| e.to_string())?;
+    let now = pip.inner_size().map_err(|e| e.to_string())?.to_logical::<f64>(sf);
+    if (now.width - w).abs() < 1.0 && (now.height - h).abs() < 2.0 { return Ok(()); }
+    pip.set_size(tauri::LogicalSize::new(w, h.max(120.0))).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -311,7 +352,7 @@ pub fn run() {
             Ok(())
         })
         .manage(Engine { port, token: tok, child: Mutex::new(child), started: Instant::now() })
-        .invoke_handler(tauri::generate_handler![engine_info, set_overlay_interactive, fit_pill, make_way, quit_app])
+        .invoke_handler(tauri::generate_handler![engine_info, set_overlay_interactive, fit_pill, make_way, show_pip, fit_pip, quit_app])
         .build(tauri::generate_context!())
         .expect("error while building OpenVelocity")
         .run(|app, event| {

@@ -8,7 +8,7 @@ export interface Thought { phases?: Phase[]; check?: string; turn: number; t: nu
 export interface Session { id: string; request: string; state: string; at: number; last: string }
 export interface Run { id: string; request: string; state: string; steps: StepRun[]; startedAt: number; totalMs?: number; error?: string; summary?: string; messages: Message[]; thoughts?: Thought[]; now?: Now }
 export interface LiveState { on: boolean; ready: boolean; partial: string; heard: string; error: string }
-export interface Cursor { agent: string; name: string; color: number; x: number | null; y: number | null; state: string; label: string; mode: string; runId: string }
+export interface Cursor { agent: string; name: string; color: number; x: number | null; y: number | null; state: string; label: string; mode: string; runId: string; hidden?: boolean }
 
 const SYMBOLS: Record<string, string> = { "\u2026": "...", "\u00d7": "x", "\u2192": "->", "\u2190": "<-", "\u2318": "Cmd ", "\u2325": "Option ", "\u21e7": "Shift ", "\u2303": "Ctrl " };
 /** Show typographic symbols and emoji from models and web pages as plain text. Letters of every language are kept. */

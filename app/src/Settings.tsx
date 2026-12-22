@@ -171,8 +171,23 @@ function Desktop({ s, save, say }: { s: any; save: Save; say: (text: string, bad
         <button id="access" className="gbtn" disabled={!access || busy} onClick={toggle}>{access?.enabled ? "Turn off" : "Turn on for 1 hour"}</button>
       </Row>
       <Switch id="review" label="Show me the plan before running it" hint="You approve the first batch of steps." on={!s.autoApprove} set={(on) => save({ autoApprove: !on })} />
-      <Switch id="takeover" label="Pause when I use the mouse or keyboard" hint="Press Resume or give a new instruction to continue." on={s.takeover} set={(on) => save({ takeover: on })} />
+      <Switch id="takeover" label="Pause when I use the mouse or keyboard" hint={s.background ? "Only when you use the app it is working in." : "Press Resume or give a new instruction to continue."} on={s.takeover} set={(on) => save({ takeover: on })} />
     </div>
+    {s.canWorkBehind && <div className="group">
+      <Row id="background" label="Where it works" hint={s.background ? "In one window behind yours, with its own cursor. Your mouse and keyboard stay free." : "With your mouse and keyboard. Works with every app."} wide>
+        <Select id="background" value={s.background ? "background" : "front"} set={(v) => save({ background: v === "background" })}>
+          <option value="front">On my screen</option>
+          <option value="background">In the background</option>
+        </Select>
+      </Row>
+      <Row id="pip" label="Picture in picture" hint="A small live view of its window." wide>
+        <Select id="pip" value={s.pip} set={(v) => save({ pip: v })}>
+          <option value="background">In the background only</option>
+          <option value="always">For every task</option>
+          <option value="off">Off</option>
+        </Select>
+      </Row>
+    </div>}
     <div className="group">
       <Row id="blockedApps" label="Apps it must never use" hint="Hide their windows too. A screenshot of another app can still show them." wide>
         <Field id="blockedApps" value={s.blockedApps} set={(v) => save({ blockedApps: v })} placeholder="App names, comma separated" />

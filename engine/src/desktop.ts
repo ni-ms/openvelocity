@@ -19,6 +19,8 @@ export class Desktop {
   private id = 0;
   private waiters = new Map<number, (m: any) => void>();
   private ready: Promise<void> | null = null;
+  /** Work in one window of this app ("" = whichever is in front) while it stays behind the others. */
+  private behind: { app: string } | null = null;
 
   private start(): Promise<void> {
     this.ready ??= (async () => {
@@ -44,6 +46,8 @@ export class Desktop {
       });
       await this.rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "openvelocity-engine", version: "0.1.0" } }).catch(e => { disconnect(e.message); p.kill(); throw e; });
       p.stdin!.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+      // It was restarted during background work: it must not take the mouse now.
+      if (this.behind) await this.rpc("tools/call", { name: "background", arguments: { on: true, app: this.behind.app } });
     })();
     return this.ready;
   }
@@ -75,6 +79,15 @@ export class Desktop {
     const text = content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
     if (r?.isError) throw new Error(text || `${name} failed`);
     return { text, images: content.filter((c) => c.type === "image").map((c) => c.data) };
+  }
+
+  /** Take the screen, mouse and keyboard, or leave them to the user and work in the background. */
+  async background(on: boolean, app = ""): Promise<void> {
+    if (!on && !this.behind) return;
+    this.behind = null;
+    try { if (on || this.proc) await this.call("background", { on, app }); }
+    catch (e) { this.proc?.kill(); throw e; } // unsure which way it works now: start afresh
+    this.behind = on ? { app } : null;
   }
 
   stop(): void { this.proc?.kill(); }

@@ -13,7 +13,7 @@ fi
 if [[ "$(uname)" == Darwin ]]; then
   bash setup-mac.sh
   cp build/bin/{helper,overlay,ax,input} "$dest/build/bin/"
-  if [ -x build/bin/capture ]; then cp build/bin/capture "$dest/build/bin/"; fi
+  for helper in capture live; do if [ -x "build/bin/$helper" ]; then cp "build/bin/$helper" "$dest/build/bin/"; fi; done
 else
   for c in python3 xrandr xdotool wmctrl import convert identify; do command -v "$c" >/dev/null || { echo "Install $c"; exit 1; }; done
 fi

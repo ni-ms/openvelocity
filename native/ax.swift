@@ -1,5 +1,10 @@
 // ax: fast, deep accessibility snapshot of an app for the Desktop MCP server.
 //   ax [AppName]   (default: frontmost app)
+//   ax --background [--window id] [AppName | --pid n]   the same for an app that stays behind the others: keeps to
+//     its window, and keeps a sliver of it uncovered because browsers stop drawing when fully covered
+//   ax --pick App "title"  id of that window, without bringing it to the front
+//   ax --place pid id x y  put a window (back) somewhere      ax --shortcut pid key mods  use a menu shortcut
+//   ax --frontmost   ax --running   ax --browser   ax --raise App "title"
 // Prints {"app","windows","truncated","elements":[{path,role,subrole,name,value,center,size}]}
 // Chromium-based apps only build their full tree (page content) when an assistive client asks:
 // Electron through AXManualAccessibility, browsers through AXEnhancedUserInterface.
@@ -31,6 +36,68 @@ func size(_ v: AnyObject?) -> CGSize? {
   return AXValueGetValue(v as! AXValue, .cgSize, &s) ? s : nil
 }
 
+func show(_ object: [String: Any]) -> Never {
+  print(String(data: try! JSONSerialization.data(withJSONObject: object), encoding: .utf8)!); exit(0)
+}
+@_silgen_name("_AXUIElementGetWindow") func axWindowID(_ el: AXUIElement, _ id: UnsafeMutablePointer<UInt32>) -> AXError
+func windowID(_ el: AXUIElement) -> UInt32 { var id: UInt32 = 0; return axWindowID(el, &id) == .success ? id : 0 }
+func frame(_ w: AXUIElement) -> CGRect? {
+  guard let p = point(attr(w, "AXPosition")), let s = size(attr(w, "AXSize")) else { return nil }
+  return CGRect(origin: p, size: s)
+}
+func place(_ w: AXUIElement, _ p: CGPoint) { var p = p; AXUIElementSetAttributeValue(w, "AXPosition" as CFString, AXValueCreate(.cgPoint, &p)!) }
+
+/// The parts of `areas` that none of `covers` hides.
+func uncovered(_ areas: [CGRect], by covers: [CGRect]) -> [CGRect] {
+  covers.reduce(areas) { left, c in
+    left.flatMap { a -> [CGRect] in
+      let i = a.intersection(c)
+      if i.isNull || i.isEmpty { return [a] }
+      return [CGRect(x: a.minX, y: a.minY, width: a.width, height: i.minY - a.minY), CGRect(x: a.minX, y: i.maxY, width: a.width, height: a.maxY - i.maxY),
+              CGRect(x: a.minX, y: i.minY, width: i.minX - a.minX, height: i.height), CGRect(x: i.maxX, y: i.minY, width: a.maxX - i.maxX, height: i.height)]
+        .filter { $0.width >= 1 && $0.height >= 1 }
+    }
+  }
+}
+/// Windows in front of this one, front to back. nil if it is not on the screen (minimized, or on another desktop).
+func covers(of id: UInt32) -> [CGRect]? {
+  guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
+        let at = list.firstIndex(where: { $0[kCGWindowNumber as String] as? UInt32 == id }) else { return nil }
+  return list[..<at].compactMap { w in
+    guard let layer = w[kCGWindowLayer as String] as? Int, (0..<20).contains(layer), (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.9,
+          let b = w[kCGWindowBounds as String] as? NSDictionary else { return nil }
+    return CGRect(dictionaryRepresentation: b)
+  }
+}
+/// Screens without their menu bars, with y growing downward like window positions.
+func desks() -> [CGRect] {
+  let height = NSScreen.screens.first?.frame.height ?? 0
+  return NSScreen.screens.map { s in
+    let menu = s.frame.maxY - s.visibleFrame.maxY
+    return CGRect(x: s.frame.minX, y: height - s.frame.maxY + menu, width: s.frame.width, height: s.frame.height - menu)
+  }
+}
+/// Browsers stop drawing a window that is covered completely, so its picture would be out of date. Move it
+/// the shortest way to where a sliver of it is not covered. It is behind other windows, so nobody notices.
+/// Returns whether the picture can be trusted.
+func keepDrawing(_ w: AXUIElement, _ at: CGRect, _ above: [CGRect]) -> Bool {
+  let sliver: CGFloat = 12, desks = desks()
+  let seen = uncovered(desks.map { $0.intersection(at) }.filter { !$0.isNull && !$0.isEmpty }, by: above)
+  if seen.contains(where: { min($0.width, $0.height) >= 4 }) { return true }
+  let spots = uncovered(desks, by: above).filter { min($0.width, $0.height) >= 6 }.map { gap -> CGPoint in
+    let mx = min(sliver, gap.width), my = min(sliver, gap.height)
+    return CGPoint(x: min(max(at.minX, gap.minX + mx - at.width), gap.maxX - mx), y: min(max(at.minY, gap.minY + my - at.height), gap.maxY - my))
+  }.filter { p in desks.contains { p.y >= $0.minY && p.y < $0.maxY } } // the title bar has to stay on a screen
+  guard let to = spots.min(by: { hypot($0.x - at.minX, $0.y - at.minY) < hypot($1.x - at.minX, $1.y - at.minY) }) else { return false }
+  place(w, to)
+  usleep(250_000) // it has to notice, and draw
+  return frame(w).map { abs($0.minX - to.x) < 3 && abs($0.minY - to.y) < 3 } ?? false
+}
+
+if CommandLine.arguments.dropFirst().first == "--browser" {
+  let app = NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.com")!)
+  show(["browser": app.map { $0.deletingPathExtension().lastPathComponent } ?? ""])
+}
 if CommandLine.arguments.dropFirst().first == "--frontmost" {
   let name = NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
   let data = try! JSONSerialization.data(withJSONObject: ["frontmost": name])
@@ -48,6 +115,31 @@ var argv = Array(CommandLine.arguments.dropFirst())
 // --exclude-pid N: never read this app (OpenVelocity's own windows); read the app behind it instead.
 var excludePid: pid_t = -1
 if let i = argv.firstIndex(of: "--exclude-pid"), i + 1 < argv.count { excludePid = pid_t(argv[i + 1]) ?? -1; argv.removeSubrange(i...(i + 1)) }
+if argv.first == "--place", argv.count == 5, let pid = pid_t(argv[1]), let x = Double(argv[3]), let y = Double(argv[4]) {
+  let list = attr(AXUIElementCreateApplication(pid), "AXWindows") as? [AXUIElement] ?? []
+  if let w = list.first(where: { "\(windowID($0))" == argv[2] }) { place(w, CGPoint(x: x, y: y)) }
+  show(["placed": true])
+}
+if argv.first == "--shortcut", argv.count == 4, let pid = pid_t(argv[1]) {
+  // An app that is not in front ignores shortcuts, but its menu works. 0 is cmd alone; shift 1, alt 2, ctrl 4, no cmd 8.
+  let mods = Set(argv[3].split(separator: ",").map(String.init))
+  let flags = (mods.contains("shift") ? 1 : 0) + (mods.contains("alt") ? 2 : 0) + (mods.contains("ctrl") ? 4 : 0) + (mods.contains("cmd") ? 0 : 8)
+  func find(_ el: AXUIElement, _ depth: Int) -> AXUIElement? {
+    for item in attr(el, "AXChildren") as? [AXUIElement] ?? [] {
+      if str(attr(item, "AXMenuItemCmdChar")).lowercased() == argv[2].lowercased(), attr(item, "AXMenuItemCmdModifiers") as? Int == flags { return item }
+      if depth < 4, let hit = find(item, depth + 1) { return hit }
+    }
+    return nil
+  }
+  let app = AXUIElementCreateApplication(pid)
+  AXUIElementSetMessagingTimeout(app, 1.0)
+  guard let bar = attr(app, "AXMenuBar"), let item = find(bar as! AXUIElement, 0) else { show(["used": false]) }
+  show(["used": AXUIElementPerformAction(item, "AXPress" as CFString) == .success])
+}
+let background = argv.first == "--background"; if background { argv.removeFirst() }
+var keepTo: UInt32 = 0
+if let i = argv.firstIndex(of: "--window"), i + 1 < argv.count { keepTo = UInt32(argv[i + 1]) ?? 0; argv.removeSubrange(i...(i + 1)) }
+let pickMode = argv.first == "--pick"; if pickMode { argv.removeFirst() }
 let raiseMode = argv.first == "--raise"
 if raiseMode { argv.removeFirst() }
 let want = argv.first
@@ -62,7 +154,8 @@ func appBehind(_ skip: pid_t) -> NSRunningApplication? {
 }
 var skippedSelf = false
 var chosen = NSWorkspace.shared.frontmostApplication
-if let n = want { chosen = running.first { $0.localizedName?.caseInsensitiveCompare(n) == .orderedSame } }
+if want == "--pid", argv.count > 1, let pid = pid_t(argv[1]) { chosen = NSRunningApplication(processIdentifier: pid) }
+else if let n = want { chosen = running.first { $0.localizedName?.caseInsensitiveCompare(n) == .orderedSame } }
 if want == nil, let f = chosen, f.processIdentifier == excludePid { chosen = appBehind(excludePid); skippedSelf = true }
 guard let target = chosen else {
   print(#"{"error":"no such app"}"#); exit(1)
@@ -126,13 +219,14 @@ func walk(_ el: AXUIElement, _ depth: Int, _ path: String) {
 
 let windows = (attr(app, "AXWindows") as? [AXUIElement]) ?? []
 
-// --raise App "title part": bring that window of the app to the front (and the app with it).
-if raiseMode {
+// --raise App "title part": bring that window of the app to the front (and the app with it). --pick only finds it.
+if raiseMode || pickMode {
   let part = (argv.count > 1 ? argv[1] : "").lowercased()
   guard let w = windows.first(where: { part.isEmpty || str(attr($0, "AXTitle")).lowercased().contains(part) }) else {
     print(#"{"error":"no window of that app has that title"}"#); exit(1)
   }
   if (attr(w, "AXMinimized") as? Bool) == true { AXUIElementSetAttributeValue(w, "AXMinimized" as CFString, kCFBooleanFalse) }
+  if pickMode { show(["window": windowID(w), "title": str(attr(w, "AXTitle"))]) }
   AXUIElementPerformAction(w, "AXRaise" as CFString)
   AXUIElementSetAttributeValue(w, "AXMain" as CFString, kCFBooleanTrue)
   target.activate()
@@ -157,6 +251,26 @@ if let fe = attr(app, "AXFocusedUIElement"), let p = point(attr(fe as! AXUIEleme
 // are actionable or evidence of a change in the current view.
 var ordered = windows
 if let f = attr(app, "AXFocusedWindow") { let fw = f as! AXUIElement; ordered.removeAll { CFEqual($0, fw) }; ordered.insert(fw, at: 0) }
+// Behind the others, its focused window is the one last worked in. While the person uses this app themselves,
+// that may be theirs: keep to the window we had.
+if background, keepTo != 0, NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier,
+   let i = ordered.firstIndex(where: { windowID($0) == keepTo }) { ordered.insert(ordered.remove(at: i), at: 0) }
+var extra: [String: Any] = ["pid": target.processIdentifier]
+if let w = ordered.first, let f = frame(w) {
+  let id = windowID(w)
+  extra["window"] = id
+  extra["frame"] = [f.minX, f.minY, f.width, f.height]
+  if background {
+    let above = covers(of: id)
+    let fresh = above.map { keepDrawing(w, f, $0) } ?? false
+    let now = frame(w) ?? f
+    if now.origin != f.origin { extra["moved"] = [f.minX, f.minY] }
+    if !fresh { extra["stale"] = true }
+    extra["frame"] = [now.minX, now.minY, now.width, now.height]
+    extra["web"] = usesChromium(target)
+    extra["covers"] = (above ?? desks()).map { [$0.minX, $0.minY, $0.width, $0.height] }
+  }
+}
 if let w = ordered.first {
   if let p = point(attr(w, "AXPosition")), let s = size(attr(w, "AXSize")) { view = CGRect(origin: p, size: s) }
   walk(w, 0, "w0")
@@ -164,6 +278,7 @@ if let w = ordered.first {
 
 var result: [String: Any] = ["app": target.localizedName ?? "", "windows": windows.count, "windowList": windowList, "truncated": truncated, "loading": loading, "elements": out]
 if let f = focusPoint { result["focus"] = f }
+result.merge(extra) { old, _ in old }
 if skippedSelf { result["skippedSelf"] = true }
 let data = try! JSONSerialization.data(withJSONObject: result)
 print(String(data: data, encoding: .utf8)!)

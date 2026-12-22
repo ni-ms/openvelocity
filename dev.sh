@@ -7,7 +7,7 @@ set -e
 cd "$(dirname "$0")"
 if [ "${1:-}" = --hot ]; then export OV_HOT=1; fi
 [ -d engine/node_modules/pngjs ] || (cd engine && npm install)
-if [ "$(uname)" = Darwin ] && { [ ! -x build/bin/ax ] || [ native/ax.swift -nt build/bin/ax ] || [ ! -x build/bin/input ] || [ native/input.swift -nt build/bin/input ] || [ ! -x build/bin/capture ] || [ native/capture.swift -nt build/bin/capture ] || [ ! -x build/bin/helper ] || [ ! -x build/bin/overlay ]; }; then
+if [ "$(uname)" = Darwin ] && { [ ! -x build/bin/ax ] || [ native/ax.swift -nt build/bin/ax ] || [ ! -x build/bin/input ] || [ native/input.swift -nt build/bin/input ] || [ ! -x build/bin/capture ] || [ native/capture.swift -nt build/bin/capture ] || [ ! -x build/bin/live ] || [ native/live.swift -nt build/bin/live ] || [ ! -x build/bin/helper ] || [ ! -x build/bin/overlay ]; }; then
   bash setup-mac.sh
 fi
 # Native mic/speech helper for live mode (macOS).

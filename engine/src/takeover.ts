@@ -11,23 +11,33 @@ import { log } from "./log.ts";
 const HELPER = process.env.OV_INPUT ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "build", "bin", "input");
 export type HumanInput = "move" | "click" | "scroll" | "key";
 
-/** Emits "human" with the kind of input, and "stop" when Esc is pressed twice. */
+/** Emits "human" with the kind of input and the app that got it, and "stop" when Esc is pressed twice. */
 export class Takeover extends EventEmitter {
   private proc: ChildProcess | null = null;
+  private held = 0;
 
   start(): void {
     if (this.proc || process.platform !== "darwin" || !fs.existsSync(HELPER)) return;
     const p = spawn(HELPER, ["--watch", String(process.env.OV_APP_PID || process.ppid)], { stdio: ["pipe", "pipe", "ignore"] });
     this.proc = p;
+    if (this.held) p.stdin!.write(`hold ${this.held}\n`);
     p.on("error", () => {});
     p.stdin!.on("error", () => {});
     p.on("exit", () => { if (this.proc === p) this.proc = null; });
     readline.createInterface({ input: p.stdout! }).on("line", (line) => {
       if (this.proc !== p) return;
       if (line === "stop") this.emit("stop");
-      else if (["move", "click", "scroll", "key"].includes(line)) this.emit("human", line as HumanInput);
-      else log("takeover." + (line === "ready" ? "ready" : "unavailable"));
+      const [kind, pid] = line.split(" ");
+      if (["move", "click", "scroll", "key"].includes(kind)) this.emit("human", kind as HumanInput, Number(pid) || 0);
+      else if (line !== "stop") log("takeover." + (line === "ready" ? "ready" : "unavailable"));
     });
+  }
+
+  /** This app is worked on in the background (0: none). If it puts itself in front, it is sent back. */
+  hold(pid: number): void {
+    if (pid === this.held) return;
+    this.held = pid;
+    this.proc?.stdin?.write(`hold ${pid}\n`);
   }
 
   stop(): void {

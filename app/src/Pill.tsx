@@ -44,12 +44,13 @@ export default function Pill() {
     return next === p[run.id] ? p : { ...p, [run.id]: next };
   }), []);
 
-  useEffect(() => until(stream(["run", "selection", "live", "make-way"], (m) => {
+  useEffect(() => until(stream(["run", "selection", "live", "make-way", "pip"], (m) => {
     if (m.type === "run") keep(m.run);
     else if (m.type === "selection") setSelected(m.id);
     else if (m.type === "live") setLive((p) => share(p, m.live));
+    else if (m.type === "pip") void tauri("show_pip", { on: m.open }); // its window exists only while it is used
     else if (m.type === "make-way") return tauri("make_way", { area: m.area });
-  }, () => { void tauri("make_way", { area: null }); })), [keep]); // never stay untouchable if the engine is gone
+  }, () => { void tauri("make_way", { area: null }); void tauri("show_pip", { on: false }); })), [keep]); // never stay untouchable if the engine is gone
   useEffect(() => {
     if (!open) return;
     const esc = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) setOpen(false); };

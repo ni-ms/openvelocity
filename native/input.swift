@@ -1,11 +1,15 @@
 // Mouse and keyboard input as native events. Understands the subset of cliclick's commands that
 // desktop.py uses, but works where cliclick's key presses are ignored (e.g. Return in some address
 // bars) and paces events itself instead of 20 ms or more after each one.
-// input [--dry-run] [-w ms-between-characters] command...
-//   m:x,y move  c/dc/tc/rc:x,y click  dd/dm/du:x,y drag  w:ms wait
-//   kd:cmd,shift  ku:cmd,shift  kp:return  t:text
+// input [--dry-run] [--to pid:window[:web]] [-w ms-between-characters] command...
+//   m:x,y move  c/dc/tc/rc:x,y click  dd/dm/du:x,y drag  s:dx,dy,x,y scroll  w:ms wait
+//   kd:cmd,shift  ku:cmd,shift  kp:return  t:text  off: (with --to) stop treating the window as active
+// --to sends everything to one window of one app, which may be behind others. The pointer, the app in
+//   front and its keyboard stay with the person using the computer. web: the app is built on Chromium.
 // input --watch [pid]   report that a person is using the mouse or keyboard (never which key or where),
-//   ignoring input sent by programs and input to the app with that pid. Prints move | click | scroll | key | stop.
+//   ignoring input sent by programs and input to the app with that pid. Prints move | click | scroll | key | stop,
+//   and for the last three the pid of the app that got it. "hold <pid>" on stdin: that app is worked on in the
+//   background, so if it puts itself in front without the person doing anything, the one before goes back there.
 import AppKit
 import Carbon.HIToolbox
 import CoreGraphics
@@ -22,7 +26,8 @@ let MODS: [String: (Int, CGEventFlags)] = [
 ]
 
 func watch(own: pid_t) -> Never {
-  final class State { var own: pid_t = 0; var path = 0.0; var since = 0.0; var esc = 0.0; var last = ["": 0.0] }
+  final class State { var own: pid_t = 0; var path = 0.0; var since = 0.0; var esc = 0.0; var last = ["": 0.0]
+    var front = NSWorkspace.shared.frontmostApplication, before: NSRunningApplication?, uninvited = false, hold: pid_t = 0, asked = 0.0 }
   let state = State(); state.own = own
   setvbuf(stdout, nil, _IOLBF, 0)
   let kinds: [CGEventType] = [.mouseMoved, .leftMouseDragged, .leftMouseDown, .rightMouseDown, .scrollWheel, .keyDown]
@@ -38,6 +43,7 @@ func watch(own: pid_t) -> Never {
         s.path += hypot(event.getDoubleValueField(.mouseEventDeltaX), event.getDoubleValueField(.mouseEventDeltaY))
         if s.path > 60 { say("move") }
       case .leftMouseDown, .rightMouseDown, .scrollWheel:
+        s.uninvited = false; s.asked = now
         let under = pid_t(event.getIntegerValueField(.eventTargetUnixProcessID))
         let p = event.location
         let top = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]])?.first {
@@ -45,16 +51,17 @@ func watch(own: pid_t) -> Never {
           let mine = $0[kCGWindowOwnerPID as String] as? pid_t == s.own
           return r.contains(p) && !(mine && r.width > 1000) // our full-screen overlay lets clicks through
         }?[kCGWindowOwnerPID as String] as? pid_t
-        if s.own == 0 || (top != s.own && under != s.own) { say(type == .scrollWheel ? "scroll" : "click") }
+        if s.own == 0 || (top != s.own && under != s.own) { say((type == .scrollWheel ? "scroll " : "click ") + "\(top ?? under)") }
       case .keyDown:
         let code = event.getIntegerValueField(.keyboardEventKeycode)
         if code == 53, event.getIntegerValueField(.keyboardEventAutorepeat) == 0 { // Esc twice: stop, wherever it is pressed
           if now - s.esc < 0.6 { s.esc = 0; print("stop"); return pass }
           s.esc = now
         }
+        if [36, 76].contains(code) || !event.flags.isDisjoint(with: [.maskCommand, .maskControl]) { s.asked = now }
         let shortcut = event.flags.contains(.maskAlternate) // OpenVelocity's own shortcuts, as listed in app/src-tauri/src/lib.rs
           && (event.flags.contains(.maskControl) ? [46, 45, 17, 1] : [49, 2]).contains(code)
-        if !shortcut, s.own == 0 || NSWorkspace.shared.frontmostApplication?.processIdentifier != s.own { say("key") }
+        if !shortcut, s.own == 0 || NSWorkspace.shared.frontmostApplication?.processIdentifier != s.own { say("key \(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)") }
       default: break
       }
       return pass
@@ -62,7 +69,25 @@ func watch(own: pid_t) -> Never {
   guard let tap else { print("unavailable"); exit(3) }
   CFRunLoopAddSource(CFRunLoopGetCurrent(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
   // Leave with the parent: it closes our stdin.
-  DispatchQueue.global().async { while readLine() != nil {}; exit(0) }
+  func giveBack() {
+    guard state.uninvited, state.hold != 0, state.front?.processIdentifier == state.hold, let before = state.before, !before.isTerminated else { return }
+    state.uninvited = false
+    before.activate(options: [])
+  }
+  let changes = NSWorkspace.shared.notificationCenter
+  changes.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { _ in state.uninvited = false; state.asked = ProcessInfo.processInfo.systemUptime }
+  changes.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { n in
+    guard let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication, app.processIdentifier != state.front?.processIdentifier else { return }
+    state.before = state.front; state.front = app
+    // A click, Return, a shortcut or going to another desktop just before means the person wanted it. Plain typing does not.
+    let click = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseUp)
+    state.uninvited = click > 1 && ProcessInfo.processInfo.systemUptime - state.asked > 1
+    giveBack()
+  }
+  DispatchQueue.global().async {
+    while let line = readLine() { if line.hasPrefix("hold "), let pid = pid_t(line.dropFirst(5)) { DispatchQueue.main.async { state.hold = pid; giveBack() } } }
+    exit(0)
+  }
   Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in if !CGEvent.tapIsEnabled(tap: tap) { CGEvent.tapEnable(tap: tap, enable: true) } }
   print("ready")
   CFRunLoopRun(); exit(0)
@@ -93,6 +118,79 @@ func layout() -> [String: (Int, CGEventFlags)] {
 var args = Array(CommandLine.arguments.dropFirst())
 if args.first == "--watch" { watch(own: args.count > 1 ? pid_t(args[1]) ?? 0 : 0) }
 let dry = args.first == "--dry-run"; if dry { args.removeFirst() }
+/// One window of one app, reached without bringing it to the front. macOS has no public way to do this.
+/// The calls are looked up when needed, so a system without them reports an error instead of crashing.
+/// How they fit together is documented by the open source projects yabai and cua (both MIT).
+struct Target {
+  typealias Post = @convention(c) (pid_t, CGEvent) -> Void
+  typealias SetField = @convention(c) (CGEvent, UInt32, Int64) -> Void
+  typealias SetPoint = @convention(c) (CGEvent, CGPoint) -> Void
+  typealias Record = @convention(c) (UnsafePointer<ProcessSerialNumber>, UnsafePointer<UInt8>) -> Int32
+  typealias Lookup = @convention(c) (pid_t, UnsafeMutablePointer<ProcessSerialNumber>) -> Int32
+  let pid: pid_t, window: UInt32, web: Bool, origin: CGPoint
+  let send: Post, field: SetField, place: SetPoint, record: Record, lookup: Lookup
+
+  init?(_ text: String) {
+    let parts = text.split(separator: ":")
+    guard parts.count >= 2, let pid = pid_t(parts[0]), let window = UInt32(parts[1]),
+          let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(window)) as? [[String: Any]])?.first,
+          info[kCGWindowOwnerPID as String] as? pid_t == pid, let b = info[kCGWindowBounds as String] as? NSDictionary,
+          let frame = CGRect(dictionaryRepresentation: b) else { return nil }
+    let lib = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
+    func find<T>(_ name: String, _: T.Type) -> T? { (dlsym(lib, name) ?? dlsym(UnsafeMutableRawPointer(bitPattern: -2), name)).map { unsafeBitCast($0, to: T.self) } }
+    guard let send = find("SLEventPostToPid", Post.self), let field = find("SLEventSetIntegerValueField", SetField.self),
+          let place = find("CGEventSetWindowLocation", SetPoint.self), let record = find("SLPSPostEventRecordTo", Record.self),
+          let lookup = find("GetProcessForPID", Lookup.self) else { return nil }
+    self.pid = pid; self.window = window; web = parts.count > 2; origin = frame.origin
+    self.send = send; self.field = field; self.place = place; self.record = record; self.lookup = lookup
+  }
+
+  /// Make the window the one that gets keys inside its own app. The app in front is not told anything.
+  func focus() {
+    var psn = ProcessSerialNumber()
+    guard lookup(pid, &psn) == 0 else { return }
+    func tell(_ fill: (inout [UInt8]) -> Void) {
+      var bytes = [UInt8](repeating: 0, count: 0xf8)
+      bytes[0x04] = 0xf8
+      withUnsafeBytes(of: window.littleEndian) { for (i, b) in $0.enumerated() { bytes[0x3c + i] = b } }
+      fill(&bytes)
+      _ = record(&psn, bytes)
+    }
+    tell { $0[0x08] = 0x0d; $0[0x8a] = 0x01 }
+    for kind: UInt8 in [1, 2] { tell { $0[0x08] = kind; $0[0x3a] = 0x10; for i in 0x20..<0x30 { $0[i] = 0xff } } }
+    usleep(50_000)
+  }
+
+  /// Work is done: the window should not look active any more.
+  func release() {
+    var psn = ProcessSerialNumber(), bytes = [UInt8](repeating: 0, count: 0xf8)
+    guard lookup(pid, &psn) == 0, NSWorkspace.shared.frontmostApplication?.processIdentifier != pid else { return }
+    (bytes[0x04], bytes[0x08], bytes[0x8a]) = (0xf8, 0x0d, 0x02)
+    withUnsafeBytes(of: window.littleEndian) { for (i, b) in $0.enumerated() { bytes[0x3c + i] = b } }
+    _ = record(&psn, bytes)
+  }
+
+  func post(_ e: CGEvent, mouse: Bool, phase: Int64 = 3) {
+    if mouse {
+      let at = e.location, off = at.x == -1 && at.y == -1
+      field(e, 0, phase)
+      field(e, 7, web && dragging == nil ? 3 : 0)
+      field(e, 58, gesture)
+      place(e, off ? at : CGPoint(x: at.x - origin.x, y: at.y - origin.y))
+    }
+    field(e, 40, Int64(pid))
+    for f: UInt32 in [51, 91, 92] { field(e, f, Int64(window)) }
+    send(pid, e)
+  }
+}
+let gesture = Int64(DispatchTime.now().uptimeNanoseconds % 1_000_000_000)
+
+var target: Target? = nil
+if args.first == "--to", args.count > 1 {
+  target = Target(args[1])
+  if target == nil { FileHandle.standardError.write(Data("This window cannot be used in the background.\n".utf8)); exit(4) }
+  args.removeFirst(2)
+}
 var charDelay = 8
 if args.first == "-w", args.count > 1 { charDelay = max(1, Int(args[1]) ?? 8); args.removeFirst(2) }
 
@@ -109,7 +207,22 @@ func post(_ event: CGEvent?, _ flags: CGEventFlags, _ note: String) {
   if dry { print(note, "flags=\(flags.rawValue)"); return }
   guard let event else { fail("could not create an input event") }
   event.flags = flags
-  event.post(tap: .cghidEventTap)
+  if let target { target.post(event, mouse: note.hasPrefix("mouse"), phase: event.type == .mouseMoved ? 2 : 3) } else { event.post(tap: .cghidEventTap) }
+}
+/// Get a window in the background ready for a click at p.
+func approach(_ p: CGPoint) {
+  guard let target, !dry else { return }
+  target.focus()
+  mouse(.mouseMoved, p); usleep(15_000)
+  guard target.web else { return }
+  // Chromium ignores a first click that no earlier one announced. This one is outside every window.
+  for (type, phase) in [(CGEventType.leftMouseDown, 1), (.leftMouseUp, 2)] {
+    guard let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: CGPoint(x: -1, y: -1), mouseButton: .left) else { continue }
+    e.setIntegerValueField(.mouseEventClickState, value: 1)
+    target.post(e, mouse: true, phase: Int64(phase))
+    usleep(1000)
+  }
+  usleep(100_000)
 }
 func key(_ code: Int, _ flags: CGEventFlags, text: String? = nil) {
   for down in [true, false] {
@@ -149,20 +262,35 @@ for sig in [SIGTERM, SIGINT, SIGHUP] {
   w.resume(); watchers.append(w)
 }
 
+if let target, !dry, args.contains(where: { $0.hasPrefix("k") || $0.hasPrefix("t:") }) { target.focus() }
 for arg in args {
   guard let colon = arg.firstIndex(of: ":") else { fail("unknown command \(arg)") }
   let op = String(arg[..<colon]), value = String(arg[arg.index(after: colon)...])
   switch op {
   case "w": pause(Int(value) ?? 0)
+  case "off": target?.release()
   case "m": mouse(dragging == nil ? .mouseMoved : .leftMouseDragged, point(value)); if dragging != nil { dragging = point(value) }; pause(8)
   case "c", "dc", "tc", "rc":
     let p = point(value), right = op == "rc"
+    approach(p)
     for n in 1...(op == "dc" ? 2 : op == "tc" ? 3 : 1) {
       mouse(right ? .rightMouseDown : .leftMouseDown, p, right ? .right : .left, clicks: Int64(n)); pause(20)
       mouse(right ? .rightMouseUp : .leftMouseUp, p, right ? .right : .left, clicks: Int64(n)); pause(20)
     }
-  case "dd": dragging = point(value); mouse(.leftMouseDown, dragging!, clicks: 1); pause(20)
-  case "dm": dragging = point(value); mouse(.leftMouseDragged, dragging!); pause(8) // about 125 points a second, like a real mouse
+  case "s":
+    let v = value.split(separator: ",").compactMap { Double($0) }
+    guard v.count == 4 else { fail("expected dx,dy,x,y") }
+    let p = CGPoint(x: v[2], y: v[3])
+    if let target, !dry { target.focus(); mouse(.mouseMoved, p); usleep(15_000) }
+    var dx = v[0], dy = v[1]
+    while dx != 0 || dy != 0 { // small steps, like a wheel
+      let x = max(-60, min(60, dx)), y = max(-60, min(60, dy)); dx -= x; dy -= y
+      let e = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: Int32(y), wheel2: Int32(x), wheel3: 0)
+      e?.location = p
+      post(e, held, "mouse scroll \(x),\(y)"); pause(12)
+    }
+  case "dd": approach(point(value)); dragging = point(value); mouse(.leftMouseDown, dragging!, clicks: 1); pause(target == nil ? 20 : 30)
+  case "dm": dragging = point(value); mouse(.leftMouseDragged, dragging!, clicks: target == nil ? 0 : 1); pause(8) // about 125 points a second, like a real mouse
   case "du": let p = point(value); mouse(.leftMouseUp, p, clicks: 1); dragging = nil; pause(8)
   case "kd": for m in value.split(separator: ",") { modifier(String(m), down: true) }
   case "ku": for m in value.split(separator: ",").reversed() { modifier(String(m), down: false) }

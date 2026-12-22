@@ -162,6 +162,51 @@ class TargetingTest(DispatchTestCase):
                     self.assertTrue(result["content"][0]["text"].endswith(running))
                 self.assertEqual(self.be.running_name(asked), running)
 
+    def test_background_work_stays_in_one_window_and_puts_it_back(self):
+        """Nothing may reach the pointer, the clipboard shortcut of the app in front, or another window."""
+        self.bundle("Orbit")
+        calls, moved = [], [[10, 20]]
+
+        def run(cmd, timeout=None):
+            calls.append([os.path.basename(cmd[0])] + list(cmd[1:]))
+            tool = calls[-1]
+            if tool[:2] == ["ax", "--background"]:
+                out = {"app": "Orbit", "pid": 7, "window": 9, "web": True, "frame": [0, 20, 400, 300], "elements": []}
+                return json.dumps(dict(out, moved=moved.pop()) if moved else out)
+            if tool[:2] == ["ax", "--shortcut"]:
+                return json.dumps({"used": tool[3] == "v"})
+            if tool[:2] == ["capture", "--window"]:
+                with open(tool[4], "wb") as image:
+                    image.write(b"picture")
+                return "0 20 400 300 800 600"
+            return ""
+
+        with mock.patch.object(desktop, "run", side_effect=run), mock.patch.object(self.be, "_tool", side_effect=lambda n: n), \
+             mock.patch.object(self.be, "app_list", return_value=["Orbit"]), mock.patch.object(self.be, "capture_ready", return_value=True), \
+             mock.patch.object(desktop, "require_input"), mock.patch.object(desktop.time, "sleep"):
+            def tool(tool_name, **args):
+                result = self.call_tool(tool_name, args)["result"]
+                self.assertNotIn("isError", result, result)
+                return result["content"]
+            tool("background", on=True)
+            tool("app", action="focus", name="Orbit")
+            self.assertEqual(tool("app", action="frontmost")[0]["text"], "Orbit")
+            shot = tool("screenshot", max_width=1280, format="jpeg")
+            self.assertRegex(shot[0]["text"], r"image 800x600 px - logical screen 400x300 at origin 0,20")
+            tool("click", x=400, y=300, expect_app="Orbit")
+            self.assertEqual(calls[-1], ["input", "--to", "7:9:web", "m:200,170", "w:40", "c:200,170"])
+            tool("scroll", direction="down", amount=2)
+            self.assertEqual(calls[-1][3], "s:0,-80,200,170")
+            tool("press_key", keys=["cmd+v", "cmd+shift+k", "return"])
+            self.assertEqual(calls[-4:], [["ax", "--shortcut", "7", "v", "cmd"], ["ax", "--shortcut", "7", "k", "cmd,shift"],
+                                          ["input", "--to", "7:9:web", "kd:cmd,shift", "t:k", "ku:cmd,shift"], ["input", "--to", "7:9:web", "kp:return"]])
+            tool("app", action="open", name="Orbit")
+            self.assertEqual([c for c in calls if c[0] == "open"], [["open", "-g", "-a", "Orbit"]])
+            tool("background", on=False)
+            self.assertEqual(calls[-2:], [["input", "--to", "7:9:web", "off:"], ["ax", "--place", "7", "9", "10", "20"]])
+            self.assertIsNone(self.be.bg)
+        self.assertTrue(all(c[2] == "7:9:web" for c in calls if c[0] == "input"))
+
     @mock.patch.object(desktop, "run")
     def test_shared_declared_name_is_ambiguous(self, run):
         self.bundle("Orbit One", CFBundleName="Nova")

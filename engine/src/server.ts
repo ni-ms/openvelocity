@@ -15,6 +15,7 @@ import { Feed, runView } from "./feed.ts";
 import { BUSY, speechContext, voiceTarget } from "./voice.ts";
 import { Cursors } from "./cursors.ts";
 import { Takeover } from "./takeover.ts";
+import { Pip } from "./pip.ts";
 
 const PORT = Number(process.env.OV_PORT ?? 47615);
 const TOKEN = process.env.OV_TOKEN ?? randomBytes(24).toString("hex");
@@ -37,6 +38,9 @@ function settings() {
     liveEngine: (s.liveEngine ?? "apple") as "apple" | "cloud", wakeWord: s.wakeWord ?? "",
     sttBaseUrl: s.sttBaseUrl ?? "", sttKey: s.sttKey ?? "", sttModel: s.sttModel ?? "",
     stopWords: s.stopWords ?? "stop, cancel",
+    // Work in one window behind the others, with a cursor of its own (macOS), instead of with your mouse.
+    background: s.background === true && process.platform === "darwin",
+    pip: (["off", "background", "always"].includes(s.pip) ? s.pip : "background") as "off" | "background" | "always",
     takeover: s.takeover ?? true, blockedApps: s.blockedApps ?? "",
     logging: s.logging !== false,
   };
@@ -50,7 +54,7 @@ function providerConfig(): ProviderConfig | null {
   if (!s.model || (!apiKey && !ownLogin(preset.kind) && s.provider !== "custom")) return null;
   return { kind: preset.kind, baseUrl: s.baseUrl || preset.baseUrl, apiKey, model: s.model, thinking: s.thinking };
 }
-const publicSettings = () => { const s = settings(); return { ...s, apiKey: s.apiKey ? "****" + s.apiKey.slice(-4) : "", hasKey: Boolean(s.apiKey), sttKey: s.sttKey ? "****" + s.sttKey.slice(-4) : "" }; };
+const publicSettings = () => { const s = settings(); return { ...s, apiKey: s.apiKey ? "****" + s.apiKey.slice(-4) : "", hasKey: Boolean(s.apiKey), sttKey: s.sttKey ? "****" + s.sttKey.slice(-4) : "", canWorkBehind: process.platform === "darwin" }; };
 
 function startRun(text: string, forceReview: boolean, fromVoice = false, before?: string): Run {
   if (!fromVoice && selected) live.resetConversation();
@@ -88,7 +92,29 @@ orch.offLimits = () => String(settings().blockedApps).split(",").map((n) => n.tr
 const takeover = new Takeover();
 orch.on("run", () => { if ([...orch.runs.values()].some((r) => BUSY.includes(r.state))) takeover.start(); else takeover.stop(); });
 // While you have control the mic is off too, so what you say then is not taken for a request.
-takeover.on("human", (kind) => { if (settings().takeover && orch.takeOver(kind)) live.stop(); });
+takeover.on("human", (kind, pid) => { if (settings().takeover && orch.takeOver(kind, pid)) live.stop(); });
+
+orch.background = () => settings().background;
+// A small live view of the window it works in. Closing it keeps it closed for the rest of that task.
+const pip = new Pip();
+const PIP_CLOSED = { type: "pip", open: false };
+let pipState: { type: string; open: boolean; run?: string; [key: string]: unknown } = PIP_CLOSED, pipHidden = "", pipEnd: ReturnType<typeof setTimeout> | undefined;
+function closePip(): void {
+  clearTimeout(pipEnd);
+  pip.stop();
+  if (pipState.open) broadcast(pipState = PIP_CLOSED);
+}
+orch.on("desk", (d: { run: string; app: string; pid: number; window: number; frame: number[]; background: boolean } | null) => {
+  takeover.hold(d?.background ? d.pid : 0);
+  clearTimeout(pipEnd);
+  if (!d) { pipEnd = setTimeout(closePip, 2500); return; } // long enough to see how it ended
+  const { pip: when } = settings();
+  if (d.run === pipHidden || when === "off" || (when === "background" && !d.background)) return closePip();
+  pip.follow(d.window);
+  const next = { type: "pip", open: true, run: d.run, app: d.app, frame: d.frame };
+  if (JSON.stringify(next) !== JSON.stringify(pipState)) broadcast(pipState = next);
+});
+pip.on("frame", (image: string) => { if (pipState.open) broadcast({ type: "pip-frame", image }); });
 function stopAll(): void {
   explicitlyOpened = false;
   for (const r of orch.runs.values()) if (BUSY.includes(r.state)) orch.stop(r.id);
@@ -262,6 +288,12 @@ const server = http.createServer(async (req, res) => {
       if (b.on) live.start(s.liveEngine, { baseUrl: s.sttBaseUrl, apiKey: s.sttKey, model: s.sttModel }, s.wakeWord, String(s.stopWords).split(",")); else live.stop();
       return send(200, live.state);
     }
+    if (p === "/api/pip" && req.method === "POST") {
+      const b = await body(req);
+      if (b.close) { pipHidden = String(pipState.run ?? ""); closePip(); }
+      if (b.reveal) await orch.reveal();
+      return send(200, { ok: true });
+    }
     if (p === "/api/ask" && req.method === "POST") {
       // Request with on-screen marks drawn by the user (draw mode). Marks travel as geometry + labels.
       const b = await body(req);
@@ -284,6 +316,9 @@ server.on("upgrade", (req, sock, head) => {
     for (const run of recent) feed.run(run, ws);
     feed.send({ type: "selection", id: selected?.id ?? null } as { type: string }, ws);
     feed.send({ type: "live", live: live.state } as { type: string }, ws);
+    feed.send(pipState, ws);
+    if (pip.last) feed.send({ type: "pip-frame", image: pip.last } as { type: string }, ws);
+    for (const c of cursors.agents.values()) feed.send({ type: "cursor", cursor: c } as { type: string }, ws);
   });
 });
 
@@ -304,7 +339,7 @@ function warmUp(): void {
 }
 warmUp();
 
-const shutdown = async () => { log("engine.stop", {}); live.stop(); takeover.stop(); ocServer.stop(); assistants.stop(); desktop.stop(); process.exit(0); };
+const shutdown = async () => { log("engine.stop", {}); live.stop(); takeover.stop(); pip.stop(); ocServer.stop(); assistants.stop(); desktop.stop(); process.exit(0); };
 process.on("uncaughtException", (e) => log("engine.uncaught", { error: e }, "error"));
 process.on("unhandledRejection", (e) => log("engine.unhandled_rejection", { error: e }, "error"));
 process.on("SIGTERM", shutdown); process.on("SIGINT", shutdown);

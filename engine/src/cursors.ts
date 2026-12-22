@@ -6,12 +6,16 @@ export type CursorState = "thinking" | "working" | "waiting" | "paused" | "error
 export interface CursorEvt {
   agent: string; name: string; color: number; x: number | null; y: number | null;
   state: CursorState; label: string; mode: "pointer" | "background"; runId: string;
+  /** Working in the background, at a spot that another window covers: only picture-in-picture shows it. */
+  hidden?: boolean;
 }
 
 export class Cursors extends EventEmitter {
   agents = new Map<string, CursorEvt>();
   private fades = new Map<string, NodeJS.Timeout>();
   private colorSeq = 0;
+  /** What is in front of the window being worked on in the background: x, y, width, height. */
+  covers: number[][] = [];
 
   agent(runId: string, key: string, name: string, mode: "pointer" | "background" = "background"): CursorEvt {
     clearTimeout(this.fades.get(runId));
@@ -26,11 +30,13 @@ export class Cursors extends EventEmitter {
       a = { agent: id, name, color, x: null, y: null, state: "thinking", label: "", mode, runId };
       this.agents.set(id, a);
     }
+    a.mode = mode;
     return a;
   }
 
   update(a: CursorEvt, patch: Partial<CursorEvt>): void {
     Object.assign(a, patch);
+    a.hidden = a.mode === "background" && this.covers.some(([x, y, w, h]) => a.x! >= x && a.x! < x + w && a.y! >= y && a.y! < y + h);
     this.emit("cursor", { ...a });
   }
 

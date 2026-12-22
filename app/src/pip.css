@@ -1,0 +1,12 @@
+/* Picture in picture */
+.pip { position: fixed; inset: 0; display: flex; flex-direction: column; overflow: hidden; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); }
+.pip[data-state=review], .pip[data-state=paused] { border-color: var(--wait); }
+.pip-head { flex: none; height: 33px; display: flex; align-items: center; gap: 2px; padding: 0 4px 0 11px; cursor: grab; }
+.pip-title { flex: 1; min-width: 0; display: flex; gap: 7px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--dim); font-size: 12px; pointer-events: none; }
+.pip-title b { flex: none; color: var(--text); font-weight: 600; }
+.pip-btn { flex: none; width: 26px; height: 26px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--dim); }
+.pip-btn:hover { background: var(--hover); color: var(--text); }
+.pip-view { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; background: #0d0f12; }
+.pip-view img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; user-select: none; }
+.pip-cursor { position: absolute; width: 0; height: 0; transition: left .18s var(--ease-out), top .18s var(--ease-out); filter: drop-shadow(0 1px 3px rgba(0, 0, 0, .5)); }
+.pip-cursor .pointer { display: block; margin: -2px 0 0 -2px; overflow: visible; }

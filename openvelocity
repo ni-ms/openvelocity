@@ -34,7 +34,8 @@ def guard():
         raise d.ToolError("Desktop is off. Ask the user to run openvelocity start in Terminal.")
 
 def call(name, session, args):
-    guard()
+    if not (name == "background" and not args.get("on")):  # leaving things as they were is always allowed
+        guard()
     if name == "app" and args.get("action") in ("open", "focus", "quit"):
         import re
         if not re.fullmatch(r"[\w][\w. -]{0,79}", args.get("name") or ""):

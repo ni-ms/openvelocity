@@ -256,6 +256,85 @@ class DarwinBackend(object):
                     self.CLICLICK = alt
                     break
 
+    # --- Working in the background: input, reading and pictures go to one window of one app, which stays
+    # behind the others. The person keeps the pointer, the keyboard and the app in front.
+    bg = None
+
+    def _tool(self, name):
+        path = os.path.join(BASE, "bin", name)
+        if not os.path.isfile(path):
+            raise ToolError("Working in the background needs the native helpers. Run setup-mac.sh")
+        return path
+
+    def background(self, on, app=None):
+        old, self.bg = self.bg, None
+        if old:
+            if old.get("window"):
+                self._quiet([self._tool("input"), "--to", self._to(old), "off:"])
+            for window, (pid, x, y) in old["moved"].items():
+                self._quiet([self._tool("ax"), "--place", str(pid), str(window), str(x), str(y)])
+        if on:
+            self.bg = {"app": app or "", "pid": 0, "window": 0, "web": False, "moved": {}, "frame": None}
+            if app and app not in self.app_list():
+                self.bg["app"] = ""
+
+    @staticmethod
+    def _quiet(cmd):
+        try:
+            run(cmd, timeout=5)
+        except (ToolError, OSError, subprocess.SubprocessError):
+            pass  # The window or its app is gone.
+
+    @staticmethod
+    def _to(bg):
+        return "%d:%d%s" % (bg["pid"], bg["window"], ":web" if bg["web"] else "")
+
+    def _work_on(self, app, window=0):
+        """Input goes to this app from now on."""
+        if app != self.bg["app"] or window:
+            self.bg.update(app=app, window=window, pid=0)
+
+    def _window(self):
+        """The window worked on, looked up again if the app was only just chosen."""
+        if not self.bg["window"] or not self.bg["pid"]:
+            self.ui_elements(None)
+        if not self.bg["window"]:
+            raise ToolError("%s has no window to work in yet" % (self.bg["app"] or "The app"))
+        return self.bg
+
+    def _read_background(self, exclude_pid):
+        bg = self.bg
+        cmd = [self._tool("ax"), "--background"]
+        if bg["window"]:
+            cmd += ["--window", str(bg["window"])]
+        if exclude_pid:
+            cmd += ["--exclude-pid", str(exclude_pid)]
+        who = ["--pid", str(bg["pid"])] if bg["pid"] else [bg["app"]] if bg["app"] else []
+        out = json.loads(run(cmd + who, timeout=15))
+        if "error" in out:
+            if bg["pid"]:  # it was closed: look for it again next time
+                bg.update(pid=0, window=0)
+            raise ToolError("%s: %s" % (bg["app"] or "The app", out["error"]))
+        if out.get("moved"):  # put back when the work is done
+            bg["moved"].setdefault(out["window"], (out["pid"], out["moved"][0], out["moved"][1]))
+        bg.update(app=out["app"], pid=out.get("pid", 0), window=out.get("window", 0), web=bool(out.get("web")), frame=out.get("frame"))
+        return out
+
+    def capture_window(self, path, max_w):
+        """Picture of the window worked on. Returns the part of the screen it shows, and its size in pixels."""
+        bg = self._window()
+        x, y, w, h, out_w, out_h = [int(n) for n in run([self._tool("capture"), "--window", str(bg["window"]), str(max_w), path], timeout=10).split()]
+        return [x, y], [w, h], out_w, out_h
+
+    def reveal(self):
+        """Show the person the window that is worked on."""
+        if self.bg and self.bg["app"]:
+            for window, (pid, x, y) in self.bg["moved"].items():
+                self._quiet([self._tool("ax"), "--place", str(pid), str(window), str(x), str(y)])
+            self.bg["moved"] = {}
+            title = next((w["title"] for w in self.ui_elements(None).get("windowList", []) if w.get("focused")), "")
+            self.focus_window(self.bg["app"], title, True)
+
     def displays(self):
         return json.loads(run([HELPER, "displays"]))
 
@@ -280,6 +359,8 @@ class DarwinBackend(object):
         return self._can_capture is None or self._can_capture()
 
     def frontmost(self):
+        if self.bg and self.bg["app"]:
+            return self.bg["app"]
         # Use the same localized name as the accessibility snapshot.
         ax = os.path.join(BASE, "bin", "ax")
         if os.path.isfile(ax):
@@ -326,6 +407,10 @@ class DarwinBackend(object):
 
     def _input(self, actions, timeout=30, delay_ms=None):
         """Play input events with the native helper, or cliclick if it isn't built or lacks a key."""
+        if self.bg:
+            to = ["--to", self._to(self._window())]
+            run([self._tool("input")] + to + (["-w", str(delay_ms)] if delay_ms else []) + actions, timeout=timeout)
+            return
         native = os.path.join(BASE, "bin", "input")
         media = any(a.startswith("kp:") and a[3:] in MEDIA_KEYS for a in actions)
         tool = native if os.path.isfile(native) and not media else self.CLICLICK
@@ -364,6 +449,12 @@ class DarwinBackend(object):
         step = amount * 40
         dx, dy = {"down": (0, -step), "up": (0, step),
                   "left": (step, 0), "right": (-step, 0)}[direction]
+        if self.bg:
+            left, top, width, height = self._window()["frame"]
+            if x < 0 or y < 0:
+                x, y = left + width / 2, top + height / 2
+            self._input(["s:%g,%g,%g,%g" % (dx, dy, x, y)])
+            return
         run([HELPER, "scroll", str(dx), str(dy), str(x), str(y)])
 
     def type_text(self, text, delay_ms):
@@ -393,6 +484,16 @@ class DarwinBackend(object):
         self.press_sequence([(mods, key)])
 
     def press_sequence(self, sequence):
+        if self.bg:
+            for mods, key in sequence:
+                # Only the app in front gets shortcuts. For the others, use the menu entry that has it.
+                if "cmd" in mods and len(key) == 1:
+                    out = json.loads(run([self._tool("ax"), "--shortcut", str(self._window()["pid"]), key, ",".join(mods)], timeout=10))
+                    if out.get("used"):
+                        time.sleep(0.05)
+                        continue
+                self._input(self._mods_cmd(mods, ["kp:" + key if key in KEYNAMES else "t:" + key]))
+            return
         # One process per MCP key action. Release modifiers between chords.
         cmd = []
         for mods, key in sequence:
@@ -479,9 +580,18 @@ class DarwinBackend(object):
         return {"http", "https"} <= schemes
 
     def app_open(self, name):
+        if self.bg:
+            run(["/usr/bin/open", "-g", "-a", name], timeout=30)
+            return
         run(["/usr/bin/open", "-a", name], timeout=30)
 
     def open_url(self, url, browser):
+        if self.bg:
+            target = self.resolve_app(browser or json.loads(run([self._tool("ax"), "--browser"], timeout=5))["browser"])
+            run(["/usr/bin/open", "-g", "-a", target, url], timeout=30)
+            verify_app(target, False)
+            self._work_on(self.running_name(target))
+            return target
         if browser:
             target = self.resolve_app(browser)
             # `open` always picks a regular window. If this browser is in front, stay in the window being used
@@ -498,11 +608,25 @@ class DarwinBackend(object):
         return "default browser"
 
     def app_focus(self, name):
+        if self.bg:
+            if plain_name(self.running_name(name)) not in {plain_name(n) for n in self.app_list()}:
+                run(["/usr/bin/open", "-g", "-a", name], timeout=30)
+            verify_app(name, False)
+            self._work_on(self.running_name(name))
+            return
         run([self.OSASCRIPT, "-e", "tell application %s to activate" % json.dumps(name)],
             timeout=20)
 
-    def focus_window(self, app, title):
+    def focus_window(self, app, title, show=False):
         ax = os.path.join(BASE, "bin", "ax")
+        if self.bg and not show:
+            out = json.loads(run([self._tool("ax"), "--pick", app, title or ""], timeout=15))
+            if "error" in out:
+                raise ToolError(out["error"])
+            self._work_on(app, out["window"])
+            self._read_background(None)
+            self._input(["w:1"])
+            return out["title"]
         out = json.loads(run([ax, "--raise", app, title or ""], timeout=15) or "{}")
         if "error" in out:
             raise ToolError(out["error"])
@@ -517,6 +641,8 @@ class DarwinBackend(object):
         return run(cmd + ["-e", src], timeout=timeout).strip() or "(no output)"
 
     def ui_elements(self, app, exclude_pid=None):
+        if self.bg and not app:
+            return self._read_background(exclude_pid)
         if app:
             app = self.running_name(app)
         # Native reader first: deep, fast, and asks apps for their full tree (tabs, pages).
@@ -819,6 +945,8 @@ def t_screen_info(_s, _a):
 
 
 def t_screenshot(s, a):
+    if in_background():
+        return window_screenshot(s, a)
     ds = BE.displays()
     if not ds:
         raise ToolError(
@@ -878,6 +1006,36 @@ def t_screenshot(s, a):
                "  WARNING SCREEN LOCKED" if locked else "", warn))
     return [{"type": "text", "text": text},
             {"type": "image", "data": data, "mimeType": "image/jpeg" if jpeg else "image/png"}]
+
+
+def window_screenshot(s, a):
+    if not BE.capture_ready():
+        raise ToolError("Screen Recording permission is missing. Allow it in System Settings > Privacy & Security, then restart the app")
+    jpeg = a.get("format") == "jpeg"
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, "w.jpg" if jpeg else "w.png")
+        origin, logical, out_w, out_h = BE.capture_window(path, int(a.get("max_width") or 1400))
+        with open(path, "rb") as image_file:
+            data = base64.b64encode(image_file.read()).decode()
+    if not a.get("preserve_mapping"):
+        s.last = {"origin": origin, "logical": logical, "out_w": out_w, "out_h": out_h, "display": 0}
+    return [{"type": "text", "text": "[%s] window of %s - image %dx%d px - logical screen %dx%d at origin %d,%d"
+             % (BE.name, BE.bg["app"], out_w, out_h, logical[0], logical[1], origin[0], origin[1])},
+            {"type": "image", "data": data, "mimeType": "image/jpeg" if jpeg else "image/png"}]
+
+
+def in_background():
+    return isinstance(BE, DarwinBackend) and BE.bg is not None
+
+
+def t_background(_s, a):
+    if not isinstance(BE, DarwinBackend):
+        raise ToolError("Working in the background is only available on macOS")
+    if a.get("show"):
+        BE.reveal()
+        return "shown"
+    BE.background(bool(a.get("on")), a.get("app"))
+    return "background " + ("on" if a.get("on") else "off")
 
 
 def t_click(s, a):
@@ -1017,7 +1175,10 @@ def t_app(_s, a):
         name = BE.resolve_app(name)
     if action == "open":
         BE.app_open(name)
-        return verify_app(name, False)
+        found = verify_app(name, False)
+        if in_background():
+            BE._work_on(found.split(": ", 1)[1])
+        return found
     if action == "focus":
         BE.app_focus(name)
         return verify_app(name, True)
@@ -1208,6 +1369,11 @@ TOOLS = [
          "action": {"type": "string", "enum": ["show", "hide", "status"]},
          "seconds": {"type": "number", "description": "how long to keep it with 'show'"}}},
      t_overlay),
+    ("background", "macOS: work in one window of one app while it stays behind the others, without the "
+                   "person's pointer, keyboard or front app. on: start (with app: in that one, else the app in "
+                   "front) or stop. show: bring that window to the front for the person.",
+     {"type": "object", "properties": {"on": {"type": "boolean"}, "app": {"type": "string"},
+                                       "show": {"type": "boolean"}}}, t_background),
     ("request_permissions", "macOS: register the app in the privacy panes and raise the "
                             "Screen Recording / Accessibility dialogs.",
      {"type": "object", "properties": {}}, t_request_permissions),
@@ -1219,7 +1385,7 @@ TOOL_MAP = dict((n, f) for n, _d, _s, f in TOOLS)
 
 # Tools that only read the server's own state never light up the overlay; a status
 # check should not flash lights at whoever is sitting there.
-NO_OVERLAY = ("screen_info", "request_permissions", "set_control_context", "overlay")
+NO_OVERLAY = ("background", "screen_info", "request_permissions", "set_control_context", "overlay")
 
 
 def handle(session, req):

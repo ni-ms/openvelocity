@@ -1,6 +1,6 @@
 // Full-screen, click-through overlay: one cursor per agent, edge glow, and draw-on-screen mode.
 import { useEffect, useRef, useState } from "react";
-import Icon from "./Icon";
+import Icon, { Pointer } from "./Icon";
 import { post, stream, tauri, onTauriEvent, until, type Cursor } from "./api";
 import "./overlay.css";
 
@@ -48,14 +48,16 @@ export default function Overlay() {
   useEffect(() => { tauri("set_overlay_interactive", { on: drawing }); }, [drawing]);
 
   const list = Object.values(cursors).filter(c => c.runId === selected);
+  // In the background the screen is yours: no glow, and the cursor shows only where its window does.
+  const shown = list.filter((c) => !c.hidden), front = list.some((c) => c.mode !== "background");
   const waiting = selected && waitingByRun[selected];
   const working = list.some((c) => c.state === "working" || c.state === "thinking");
-  const edge = waiting ? "var(--wait)" : working ? "var(--ag-2)" : null;
+  const edge = !front ? null : waiting ? "var(--wait)" : working ? "var(--ag-2)" : null;
 
   return (
     <div className={`ov-overlay${drawing ? " drawing" : ""}`}>
       {edge && <div className="edge" style={{ ["--edge" as any]: edge }} />}
-      {list.map((c) => <AgentCursor key={c.agent} c={c} />)}
+      {shown.map((c) => <AgentCursor key={c.agent} c={c} />)}
       {drawing && <DrawLayer onClose={() => setDrawing(false)} />}
     </div>
   );
@@ -77,7 +79,7 @@ function AgentCursor({ c }: { c: Cursor & { trail: [number, number][] } }) {
       </svg>)}
     <div className={`cur st-${c.state}`} style={{ transform: `translate3d(${c.x}px, ${c.y}px, 0)`, ["--c" as any]: col }} role="img" aria-label={`${c.name}: ${label}`}>
       {(c.state === "thinking" || c.state === "done") && <span className={`ring${c.state === "thinking" ? " pulse" : ""}`} />}
-      <svg className="pointer" width="28" height="28" viewBox="0 0 24 24" aria-hidden="true"><path d="M5.1 2.3 21.2 9.2c1.7.7 1.6 3.1-.1 3.7l-5.6 1.8a2 2 0 0 0-1.3 1.3l-1.9 5.6c-.6 1.7-3 1.8-3.7.1L2.3 5.1C1.5 3.3 3.3 1.5 5.1 2.3Z" fill={col} stroke="#fff" strokeWidth="1.8" strokeLinejoin="round" /></svg>
+      <Pointer color={col} />
       <span className="tag"><b>{c.name}</b>{label}</span>
     </div>
   </>);
