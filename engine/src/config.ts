@@ -15,8 +15,8 @@ export const DEFAULTS = {
   maxElements: 150,
   /** Screenshot sent to image-capable models every round: width in pixels (0 = never send). */
   screenshotWidth: 1280,
-  /** No answer from the model after this long: ask again in parallel and use whichever finishes first (0 = off). */
-  hedgeMs: 9000,
+  /** Only for a request that seems stuck: ask again in parallel after this long and use the first answer (0 = off). */
+  hedgeMs: 25_000,
   /** Actions accepted from one model reply. */
   maxActionsPerRound: 40,
   /** Times a preference question is sent back to the agent to decide itself. */

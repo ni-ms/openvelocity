@@ -1,6 +1,6 @@
 // Opt-in planning check against a real model. No screen access, no actions carried out, nothing saved.
-import { SYSTEM_PROMPT } from "./src/orchestrator.ts";
-import { OPENCODE_DEFAULT_MODEL, chat, extractJson } from "./src/providers.ts";
+import { SYSTEM_PROMPT, readTurn } from "./src/orchestrator.ts";
+import { OPENCODE_DEFAULT_MODEL, chat } from "./src/providers.ts";
 import { stop, warm } from "./src/opencode-server.ts";
 import { scenarios } from "./scenarios.ts";
 
@@ -16,8 +16,8 @@ try {
       let ok = false, note = "";
       try {
         const r = await chat({ kind: "opencode", baseUrl: "", apiKey: "", model }, SYSTEM_PROMPT,
-          `Today: ${new Date().toDateString()}\nCurrent request and updates (keep unfinished parts unless corrected or cancelled):\nUser: ${s.request}\nDone so far:\n${s.done ?? "(nothing yet)"}\n${s.screen}`, AbortSignal.timeout(45_000));
-        const reply = extractJson(r.text) as any;
+          `Today: ${new Date().toDateString()}\nCurrent request and updates (keep unfinished parts unless corrected or cancelled):\nUser: ${s.request}\nDone so far:\n${s.done ?? "(nothing yet)"}\n${s.screen}`, AbortSignal.timeout(45_000), undefined, "quick"); // ordinary steps
+        const reply = readTurn(r.text);
         ok = s.ok(reply, reply.actions ?? []);
         if (!ok) note = r.text.slice(0, 400);
       } catch (e) { note = (e as Error).message; }

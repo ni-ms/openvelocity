@@ -41,8 +41,8 @@ export default function Pill() {
     if (m.type === "run") keep(m.run);
     else if (m.type === "selection") setSelected(m.id);
     else if (m.type === "live") setLive((p) => share(p, m.live));
-    else if (m.type === "make-way") return tauri("make_way", { on: m.on });
-  }, () => { void tauri("make_way", { on: false }); })), [keep]); // never stay untouchable if the engine is gone
+    else if (m.type === "make-way") return tauri("make_way", { area: m.area });
+  }, () => { void tauri("make_way", { area: null }); })), [keep]); // never stay untouchable if the engine is gone
   useEffect(() => until(onTauriEvent("ov://toggle-panel", () => { setView("task"); setOpen((o) => !o); })), []);
   useEffect(() => {
     if (!open) return;

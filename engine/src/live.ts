@@ -186,7 +186,10 @@ export class Live extends EventEmitter {
       const joined = [this.pending, text].filter(Boolean).join(" ");
       this.pending = "";
       if (seq === this.sequence) this.set({ heard: joined });
-      const judged = await this.isComplete(joined, AbortSignal.any([signal, AbortSignal.timeout(10_000)]), this.before());
+      const judged = await this.isComplete(joined, AbortSignal.any([signal, AbortSignal.timeout(6000)]), this.before()).catch((e) => {
+        if (!signal.aborted) log("live.decision_failed", { error: e }, "warn");
+        return true; // the mic is on because the person wants to be heard: act on it rather than lose it
+      });
       if (signal.aborted) return;
       const complete = typeof judged === "boolean" ? judged : judged.complete;
       if (typeof judged !== "boolean" && !judged.addressed) {

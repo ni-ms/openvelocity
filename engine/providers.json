@@ -1,11 +1,12 @@
 {
-  "_comment": "Model providers shown in Settings. kind: openai (OpenAI-compatible chat completions), anthropic, or opencode. Add your own entries here; a matching file at ~/.openvelocity/providers.json overrides this one.",
+  "_comment": "Model providers shown in Settings. kind: openai (OpenAI-compatible chat completions), anthropic, or opencode. variants: reasoning levels a model accepts although OpenCode does not list them; the planner uses \"minimal\" for ordinary steps. Add your own entries here; a matching file at ~/.openvelocity/providers.json overrides this one.",
   "providers": {
     "opencode": {
       "label": "OpenCode (uses your opencode login)",
       "kind": "opencode",
       "baseUrl": "",
-      "model": "opencode-go/subq-savant-1.4-free"
+      "model": "opencode-go/subq-savant-1.4-free",
+      "variants": { "opencode-go/subq-savant-1.4-free": ["minimal"] }
     },
     "openrouter": {
       "label": "OpenRouter",

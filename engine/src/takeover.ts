@@ -14,8 +14,6 @@ export type HumanInput = "move" | "click" | "scroll" | "key";
 /** Emits "human" with the kind of input, and "stop" when Esc is pressed twice. */
 export class Takeover extends EventEmitter {
   private proc: ChildProcess | null = null;
-  /** The helper is running and allowed to see input. */
-  watching = false;
 
   start(): void {
     if (this.proc || process.platform !== "darwin" || !fs.existsSync(HELPER)) return;
@@ -23,19 +21,18 @@ export class Takeover extends EventEmitter {
     this.proc = p;
     p.on("error", () => {});
     p.stdin!.on("error", () => {});
-    p.on("exit", () => { if (this.proc === p) { this.proc = null; this.watching = false; } });
+    p.on("exit", () => { if (this.proc === p) this.proc = null; });
     readline.createInterface({ input: p.stdout! }).on("line", (line) => {
       if (this.proc !== p) return;
       if (line === "stop") this.emit("stop");
       else if (["move", "click", "scroll", "key"].includes(line)) this.emit("human", line as HumanInput);
-      else { this.watching = line === "ready"; log("takeover." + (this.watching ? "ready" : "unavailable")); }
+      else log("takeover." + (line === "ready" ? "ready" : "unavailable"));
     });
   }
 
   stop(): void {
     const p = this.proc;
     this.proc = null;
-    this.watching = false;
     p?.stdin?.end();
     p?.kill();
   }

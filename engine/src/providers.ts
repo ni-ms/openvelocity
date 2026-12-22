@@ -19,13 +19,14 @@ export interface ProviderConfig {
 // OpenCode: a warm `opencode serve` (see opencode-server.ts), with the CLI as fallback. Uses the existing opencode login.
 
 /** Provider list from providers.json (engine folder), overridable by ~/.openvelocity/providers.json. */
-function loadPresets(): Record<string, { label: string; kind: ProviderConfig["kind"]; baseUrl: string; model: string }> {
+function loadPresets(): Record<string, { label: string; kind: ProviderConfig["kind"]; baseUrl: string; model: string; variants?: Record<string, string[]> }> {
   const here = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "providers.json");
   const user = path.join(os.homedir(), ".openvelocity", "providers.json");
   for (const f of [user, here]) { try { return JSON.parse(fs.readFileSync(f, "utf8")).providers; } catch { /* next */ } }
   return { custom: { label: "Custom OpenAI-compatible", kind: "openai", baseUrl: "", model: "" } };
 }
 export const PRESETS = loadPresets();
+ocServer.addVariants(PRESETS.opencode?.variants ?? {});
 /** Default opencode model: the "opencode" entry of providers.json. */
 export const OPENCODE_DEFAULT_MODEL = PRESETS.opencode?.model ?? "";
 
@@ -48,7 +49,7 @@ export interface ChatResult { text: string; ms: number; inputTokens?: number; ou
 export const supportsImages = async (cfg: ProviderConfig): Promise<boolean> =>
   cfg.kind !== "opencode" || ocServer.acceptsImages(cfg.model || OPENCODE_DEFAULT_MODEL);
 
-export function chat(cfg: ProviderConfig, system: string, user: string, signal?: AbortSignal, imagePng?: string, effort: "low" | "high" = "low", onSlow?: () => void): Promise<ChatResult> {
+export function chat(cfg: ProviderConfig, system: string, user: string, signal?: AbortSignal, imagePng?: string, effort: ocServer.Effort = "low", onSlow?: () => void): Promise<ChatResult> {
   const timeout = AbortSignal.timeout(90000);
   signal = signal ? AbortSignal.any([timeout, signal]) : timeout;
   return timed("model.call", { kind: cfg.kind, model: cfg.model, effort, image: Boolean(imagePng), promptChars: system.length + user.length },
@@ -76,7 +77,7 @@ export async function hedged<T>(send: (signal: AbortSignal) => Promise<T>, after
   }
 }
 
-async function chatRaw(cfg: ProviderConfig, system: string, user: string, signal?: AbortSignal, imagePng?: string, effort: "low" | "high" = "low"): Promise<ChatResult> {
+async function chatRaw(cfg: ProviderConfig, system: string, user: string, signal?: AbortSignal, imagePng?: string, effort: ocServer.Effort = "low"): Promise<ChatResult> {
   const t0 = performance.now();
   if (cfg.kind === "opencode") {
     // Warm HTTP server first; fall back to one-shot CLI if the server can't start.

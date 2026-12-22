@@ -9,17 +9,26 @@ import { log } from "./log.ts";
 
 export const SANDBOX = path.join(os.homedir(), ".openvelocity", "opencode-sandbox");
 export const PLANNER_DIR = path.join(SANDBOX, "planner");
+/** Reasoning levels some models accept although OpenCode does not list them (from providers.json). */
+let extraVariants: Record<string, string[]> = {};
+export function addVariants(list: Record<string, string[]>): void { extraVariants = list; }
 export function preparePlanner(): void {
   fs.mkdirSync(PLANNER_DIR, { recursive: true, mode: 0o700 });
   const file = path.join(PLANNER_DIR, "opencode.jsonc");
-  const config = (system: string) => JSON.stringify({ default_agent: "planner", agents: { planner: {
+  const providers: Record<string, { models: Record<string, unknown> }> = {};
+  for (const [model, levels] of Object.entries(extraVariants)) {
+    const [provider, ...rest] = model.split("/");
+    (providers[provider] ??= { models: {} }).models[rest.join("/")] = { variants: levels.map((id) => ({ id, settings: { reasoningEffort: id } })) };
+  }
+  const config = (system: string, more = {}) => JSON.stringify({ default_agent: "planner", agents: { planner: {
     mode: "primary", system, permissions: [{ action: "*", resource: "*", effect: "deny" }],
-  } } });
-  const current = config("Return only JSON matching the request. The app that sent it carries out what the JSON says.");
+  } }, ...more });
+  const system = "Return only JSON matching the request. The app that sent it carries out what the JSON says.";
+  const current = config(system, { providers });
   // An earlier default said "Do not use tools", which models took to mean they can't act. Edited files are kept.
-  const outdated = config("Return only JSON matching the request. Do not use tools.");
+  const outdated = [config("Return only JSON matching the request. Do not use tools."), config(system)];
   if (!fs.existsSync(file)) fs.writeFileSync(file, current, { flag: "wx", mode: 0o600 });
-  else if (fs.readFileSync(file, "utf8") === outdated) fs.writeFileSync(file, current);
+  else if (outdated.includes(fs.readFileSync(file, "utf8"))) fs.writeFileSync(file, current);
 }
 const BIN = process.env.OV_OPENCODE ?? "opencode";
 
@@ -30,7 +39,9 @@ let live: ChildProcess | null = null; // sync handle so the server dies with the
 process.on("exit", () => live?.kill());
 const unsupportedVariants = new Set<string>();
 const sessions = new Map<string, Promise<string>>(); // "model|variant" -> session id
-export type Effort = "low" | "high";
+/** How long the model may think: quick for ordinary steps, low when something needs care. */
+export type Effort = "quick" | "low" | "high";
+const LEVELS: Record<Effort, string[]> = { quick: ["minimal", "low", ""], low: ["low", ""], high: ["high", "low", ""] };
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -81,12 +92,17 @@ function getServer(): Promise<Server> {
 export const imageType = (b64: string) => (b64.startsWith("/9j/") ? "image/jpeg" : "image/png");
 
 export class OpenCodeResponseError extends Error {}
+/** A used-up plan is something the person can act on, so say it plainly. */
+function limitReached(error: any): string | undefined {
+  const text = String(error?.message ?? "");
+  return /limit/i.test(String(error?.type ?? "")) || /usage limit reached/i.test(text) ? `${text.split(". ")[0]}. Pick another model in Settings > Planner.` : undefined;
+}
 
 async function call(path: string, body: unknown, signal?: AbortSignal, method = "POST"): Promise<any> {
   const s = await getServer();
   const r = await fetch(s.base + path, { method, signal: signal ?? AbortSignal.timeout(60000), headers: { authorization: s.auth, "content-type": "application/json" }, ...(method === "POST" ? { body: JSON.stringify(body) } : {}) });
   const j: any = await r.json().catch(() => ({}));
-  if (!r.ok) throw new OpenCodeResponseError(`opencode ${r.status}: ${JSON.stringify(j).slice(0, 300)}`);
+  if (!r.ok) throw new OpenCodeResponseError(limitReached(j) ?? `opencode ${r.status}: ${JSON.stringify(j).slice(0, 300)}`);
   return j.data ?? j;
 }
 
@@ -175,7 +191,7 @@ async function promptWithImage(model: string, variant: string, text: string, ima
     const list = await call(`${url}/message?order=desc&limit=10`, undefined, signal, "GET");
     const reply = (Array.isArray(list) ? list : []).find((m: any) => m.type === "assistant");
     const answer = (reply?.content ?? []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("");
-    if (!answer) throw new OpenCodeResponseError(`opencode image request failed: ${JSON.stringify(reply?.error ?? "no reply").slice(0, 300)}`);
+    if (!answer) throw new OpenCodeResponseError(limitReached(reply?.error) ?? `opencode image request failed: ${JSON.stringify(reply?.error ?? "no reply").slice(0, 300)}`);
     return { text: answer, tokens: reply.tokens };
   } finally {
     // Not tied to the caller's signal: the screenshot must not stay behind in session history.
@@ -189,21 +205,22 @@ async function promptWithImage(model: string, variant: string, text: string, ima
 
 /** One planner reply, with an optional screenshot. Does not add to any lasting session history. */
 export async function generate(model: string, prompt: string, signal?: AbortSignal, effort: Effort = "low", imagePng?: string, complete?: (text: string) => string | undefined): Promise<{ text: string; inputTokens: number; outputTokens: number }> {
-  const variant = effort === "high" ? "high" : (process.env.OV_PLANNER_EFFORT ?? "low");
-  const key = `${model}|${variant}`;
+  const levels = process.env.OV_PLANNER_EFFORT ? [process.env.OV_PLANNER_EFFORT, ""] : LEVELS[effort];
   const request = async (v: string) => {
     signal?.throwIfAborted();
     if (imagePng) return promptWithImage(model, v, prompt, imagePng, signal, complete);
     const sid = await session(model, v);
     return call(`/api/session/${sid}/generate`, { prompt }, signal);
   };
-  const selected = unsupportedVariants.has(key) ? "" : variant;
   let d;
-  try { d = await request(selected); }
-  catch (e) {
-    if (!selected || signal?.aborted || !/Variant unavailable for/i.test(String(e))) throw e;
-    unsupportedVariants.add(key);
-    d = await request("");
+  for (const level of levels) {
+    const key = `${model}|${level}`;
+    if (level && unsupportedVariants.has(key)) continue;
+    try { d = await request(level); break; }
+    catch (e) {
+      if (!level || signal?.aborted || !/Variant unavailable for/i.test(String(e))) throw e;
+      unsupportedVariants.add(key); // try the next level, and don't ask for this one again
+    }
   }
   const t = d.tokens ?? {};
   return { text: String(d.text ?? ""), inputTokens: (t.input ?? 0) + (t.cache?.read ?? 0), outputTokens: (t.output ?? 0) + (t.reasoning ?? 0) };

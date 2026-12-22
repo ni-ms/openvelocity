@@ -157,10 +157,22 @@ fn fit_pill(app: tauri::AppHandle, w: f64, h: f64) -> Result<Anchor, String> {
     place(&pill, (w, h.max(56.0)), false).ok_or("cannot place the window".into())
 }
 
-/// While the agent works, clicks go through the bar and panel to the app below.
+/// The agent is about to use the mouse in this area (x1, y1, x2, y2 in screen points). If our window is
+/// there, let the click through to the app below. Without an area, the window takes clicks again.
 #[tauri::command]
-fn make_way(app: tauri::AppHandle, on: bool) -> Result<(), String> {
-    app.get_webview_window("pill").ok_or("no pill")?.set_ignore_cursor_events(on).map_err(|e| e.to_string())
+fn make_way(app: tauri::AppHandle, area: Option<[f64; 4]>) -> Result<bool, String> {
+    let pill = app.get_webview_window("pill").ok_or("no pill")?;
+    let covered = match area {
+        None => false,
+        Some([x1, y1, x2, y2]) => {
+            let sf = pill.scale_factor().map_err(|e| e.to_string())?;
+            let at = pill.outer_position().map_err(|e| e.to_string())?.to_logical::<f64>(sf);
+            let size = pill.outer_size().map_err(|e| e.to_string())?.to_logical::<f64>(sf);
+            x2 >= at.x && x1 <= at.x + size.width && y2 >= at.y && y1 <= at.y + size.height
+        }
+    };
+    pill.set_ignore_cursor_events(covered).map_err(|e| e.to_string())?;
+    Ok(covered)
 }
 
 #[tauri::command]

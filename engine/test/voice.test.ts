@@ -127,6 +127,14 @@ test("a request is not sent while the person is still talking", async t => {
   t.mock.timers.tick(1_500); assert.equal(commands[1], "Open the browser", "only a noise followed");
 });
 
+test("a sentence is acted on when the check is too slow or fails", async () => {
+  const commands: string[] = [];
+  const live: any = new Live(text => commands.push(text), () => {}, async () => { throw new Error("TimeoutError"); });
+  live.utterance("Open the calendar"); await next(); await next();
+  assert.deepEqual(commands, ["Open the calendar"]);
+  assert.equal(live.state.error, "");
+});
+
 test("a new conversation knows the recent ones, not itself or old ones", () => {
   const memory = new Memory(":memory:"), now = Date.now();
   const save = (id: string, ago: number, texts: [string, string][], outcome = "done") => {
