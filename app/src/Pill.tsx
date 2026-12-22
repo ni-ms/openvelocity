@@ -39,6 +39,9 @@ export default function Pill() {
 
   const session = selected ? runs[selected] : undefined;
   const active = session && BUSY.has(session.state) ? session : undefined;
+  // The helpers of this task. The same object as before unless one of them changed, so the thread can skip redrawing.
+  const last = useRef<Record<string, Run>>({});
+  const helpers = last.current = share(last.current, Object.fromEntries(Object.values(runs).filter((r) => r.parent && r.parent === selected).map((r) => [r.id, r])));
   const keep = useCallback((run: Run) => setRuns((p) => {
     const next = share(p[run.id], run);
     return next === p[run.id] ? p : { ...p, [run.id]: next };
@@ -90,7 +93,7 @@ export default function Pill() {
   }, [width]);
 
   // Out of the way as soon as work starts, and back when a plan needs your approval.
-  const working = active?.state === "planning" || active?.state === "running", approving = active?.state === "review";
+  const working = active?.state === "planning" || active?.state === "running", approving = active?.state === "review" || Boolean(active?.steps.some((s) => s.part && s.state === "blocked"));
   useEffect(() => { if (working) setOpen(false); }, [working]);
   useEffect(() => { if (approving) { setView("task"); setOpen(true); } }, [approving]);
 
@@ -173,7 +176,7 @@ export default function Pill() {
                 <h1 title={session?.request}>{session?.request ?? "New task"}</h1>
                 {session && newTask}
               </div>
-              {session && <Thread key={`thread-${session.id}`} run={session} />}
+              {session && <Thread key={`thread-${session.id}`} run={session} helpers={helpers} />}
               <Composer key={`composer-${selected}`} state={session?.state} disabled={switching} send={send} />
               {err && <div className="error-text" role="alert">{err}</div>}
             </>)}
@@ -231,12 +234,14 @@ function Bar({ live, session, active, open, up, settings, toggle, toggleSettings
   const reply = useRecentReply(session);
   const step = active?.steps.find((s) => s.state === "running" || s.state === "blocked") ?? active?.steps.findLast((s) => s.state === "done");
   const heard = live?.on && live.partial && live.partial !== "..." ? live.partial : "";
-  const waiting = active?.state === "review" || active?.state === "paused";
+  const parts = active?.steps.filter((s) => s.part) ?? [], going = parts.filter((s) => s.state === "running" || s.state === "blocked");
+  const asks = active?.state === "review" || going.some((s) => s.state === "blocked");
+  const waiting = asks || active?.state === "paused";
   let mark = <Logo />, text = "Ask OpenVelocity", tone = "dim";
   if (err || live?.error) { mark = <span className="mark bad"><Icon name="alert" /></span>; text = err || live!.error; tone = "bad"; }
   else if (heard) { text = active ? `Hearing: "${heard}"` : heard; tone = ""; }
   else if (active) {
-    text = active.state === "paused" ? "Paused, you have control" : active.state === "review" ? "Check the next steps" : active.state === "planning" ? doing(active.now) : step?.label ?? "Working";
+    text = active.state === "paused" ? "Paused, you have control" : asks ? "Check the next steps" : going.length ? `Working on ${going.length === 1 ? going[0].label : `${going.length} parts at once`}` : active.state === "planning" ? doing(active.now) : step?.label ?? "Working";
     tone = "";
   } else if (session?.state === "asking") { mark = <span className="mark wait"><Icon name="alert" /></span>; text = session.messages.at(-1)?.text || "Needs your answer"; tone = "wait asks"; }
   else if (live?.on && !reply) text = live.heard ? `Heard: "${live.heard}"` : live.ready ? "Listening" : "Starting mic";

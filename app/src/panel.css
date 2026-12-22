@@ -23,6 +23,10 @@
 .hover-hint { position: fixed; z-index: 5; max-width: calc(100vw - 12px); display: flex; align-items: center; gap: 8px; padding: 5px 9px; border-radius: 9px; background: var(--raised); border: 1px solid var(--line); box-shadow: 0 4px 14px rgba(0, 0, 0, .35); font-size: 12px; line-height: 16px; pointer-events: none; animation: appear .12s ease-out; }
 .hover-hint.over { flex-wrap: wrap; align-content: center; gap: 1px 8px; padding: 0; border: 0; border-radius: 0; box-shadow: none; background: var(--surface); overflow: hidden; }
 @keyframes appear { from { opacity: 0; } }
+.parts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; padding: 4px 0 6px; }
+.parts > .hint { padding: 2px 8px; }
+.parts > .actions { padding: 2px 8px 6px; }
+.part > .rounds { padding: 0 0 6px 24px; }
 .message.user > .hint { max-width: 85%; text-align: right; }
 .mark { flex: none; display: grid; place-items: center; width: 16px; height: 18px; }
 .mic-pulse { position: absolute; inset: -3px; border-radius: 999px; border: 2px solid var(--rec); animation: pulse 1.4s ease-out infinite; pointer-events: none; }

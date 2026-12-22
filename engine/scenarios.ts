@@ -2,7 +2,8 @@
 // Checks look at the kind of plan, never at one exact answer. Run them with: npm run benchmark
 import type { Action, Turn } from "./src/orchestrator.ts";
 
-export interface Scenario { name: string; request: string; screen: string; done?: string; ok: (reply: Turn, actions: Action[]) => boolean }
+export interface Scenario { name: string; request: string; screen: string; done?: string; ok: (reply: Turn, actions: Action[]) => boolean;
+  /** Only with several windows at hand: should the request be split? null: either is fine. */ split?: boolean | null }
 
 const screen = (app: string, elements: string[], windows = "") =>
   `Front app: ${app}${windows}\nElements (${elements.length}):\n${elements.map((e, i) => `[${i + 1}] ${e}`).join("\n")}`;
@@ -46,3 +47,17 @@ export const scenarios: Scenario[] = [
   { name: "finished work is not repeated", request: "Open the settings page", done: "Input sent: Open settings", screen: screen("Test", ['StaticText "Settings" @200,60 90x24', 'CheckBox "Dark mode" @200,120 20x20']),
     ok: (r, a) => !a.length && !!r.done },
 ];
+
+/** Asked with splitting on offer. None of the scenarios above may be split either. */
+export const splits: Scenario[] = ([
+  [null, "two short things in two apps", "Add milk, eggs and bread to a new note in Notes, and in Calendar create an event for lunch with Sam on Friday at noon"],
+  [true, "the same job on three shops", "On amazon.com, bestbuy.com and walmart.com, put the cheapest USB-C cable in the cart. Don't check out."],
+  [true, "three unrelated chores", "Make a budget table for a 3-day trip in Excel, write a one-page cover letter in Word, and set up a slide deck about bees with 4 slides in PowerPoint"],
+  [false, "one depends on the other", "Find the three best rated cafes near me on Google Maps and then email the list to myself from Mail"],
+  [false, "one document", "In this presentation write the title slide, then add four slides about space and give each one a picture"],
+  [false, "one short thing", "Open Spotify and play some jazz"],
+  [false, "two quick things", "Mute the sound and open Notes"],
+  [false, "facts to compare", "Compare the battery life of the last three iPhones"],
+  [false, "one site, several steps", "On YouTube, subscribe to the channel I am watching, like the video and add it to Watch Later"],
+  [false, "same app twice", "In Notes, make a shopping list and a packing list"],
+] as [boolean | null, string, string][]).map(([split, name, request]) => ({ name, request, screen: page, split, ok: (r) => split === null || Boolean(r.split?.length) === split }));

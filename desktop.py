@@ -14,6 +14,7 @@ Two transports:
 No third-party Python packages. Stdlib only, Python 3.9+.
 """
 import base64
+import contextlib
 import json
 import os
 import re
@@ -218,6 +219,96 @@ function run(argv) {
 """
 
 
+class Shared(object):
+    """Several agents can work at the same time, each through a server of its own. They share one screen, one
+    clipboard and the apps, so they take turns there. Locks belong to the process: they end with it."""
+
+    def __init__(self):
+        self.dir = os.path.join(tempfile.gettempdir(), "openvelocity-%d" % (os.getuid() if hasattr(os, "getuid") else 0))
+        self.windows = {}  # id -> open file: the windows this agent works in
+        self.having = {}   # name -> how many times: turns can be nested
+        self.held = None   # the turn kept for a whole batch of input
+
+    def _open(self, name):
+        os.makedirs(self.dir, mode=0o700, exist_ok=True)
+        return open(os.path.join(self.dir, name), "a+")
+
+    @contextlib.contextmanager
+    def turn(self, name):
+        """Wait for the others, then have it alone."""
+        import fcntl
+        if self.having.get(name):
+            yield
+            return
+        with self._open(name) as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            self.having[name] = True
+            try:
+                yield
+            finally:
+                del self.having[name]
+
+    def hold(self, name=None):
+        """Keep a turn over several calls (None: give it back), so nobody comes between steps that belong together."""
+        if self.held:
+            held, self.held = self.held, None
+            held.__exit__(None, None, None)
+        if name:
+            self.held = self.turn(name)
+            self.held.__enter__()
+
+    def claim(self, window, app=0):
+        """Work in this window of this app (its process) from now on. False if another agent does."""
+        import fcntl
+        if window in self.windows:
+            return True
+        f = self._open("window-%d" % window)
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            f.close()
+            return False
+        f.truncate(0)
+        f.write(str(app))
+        f.flush()
+        self.windows[window] = f
+        return True
+
+    def company(self, app):
+        """Is another agent working in a window of this app?"""
+        try:
+            names = os.listdir(self.dir)
+        except OSError:
+            return False
+        for name in names:
+            if name.startswith("window-") and int(name[7:]) not in self.windows:
+                try:
+                    with open(os.path.join(self.dir, name)) as f:
+                        same = f.read() == str(app)
+                except OSError:
+                    continue
+                if same and self.taken(int(name[7:])):
+                    return True
+        return False
+
+    def taken(self, window):
+        """Is another agent working in it?"""
+        import fcntl
+        if window in self.windows:
+            return False
+        with self._open("window-%d" % window) as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except OSError:
+                return True
+        return False
+
+    def leave(self, keep=None):
+        self.hold(None)
+        for window in [w for w in self.windows if w != keep]:
+            self.windows.pop(window).close()
+
+
 def plain_name(name):
     """App names for comparison: no case, .app suffix or invisible formatting characters."""
     text = "".join(c for c in unicodedata.normalize("NFC", str(name or "")) if unicodedata.category(c) != "Cf")
@@ -259,6 +350,7 @@ class DarwinBackend(object):
     # --- Working in the background: input, reading and pictures go to one window of one app, which stays
     # behind the others. The person keeps the pointer, the keyboard and the app in front.
     bg = None
+    shared = Shared()
 
     def _tool(self, name):
         path = os.path.join(BASE, "bin", name)
@@ -266,15 +358,17 @@ class DarwinBackend(object):
             raise ToolError("Working in the background needs the native helpers. Run setup-mac.sh")
         return path
 
-    def background(self, on, app=None):
+    def background(self, on, app=None, part=False):
+        """part: one of several helpers on one request. It never starts in a window the person has open in a browser."""
         old, self.bg = self.bg, None
         if old:
             if old.get("window"):
                 self._quiet([self._tool("input"), "--to", self._to(old), "off:"])
             for window, (pid, x, y) in old["moved"].items():
                 self._quiet([self._tool("ax"), "--place", str(pid), str(window), str(x), str(y)])
+        self.shared.leave()
         if on:
-            self.bg = {"app": app or "", "pid": 0, "window": 0, "web": False, "moved": {}, "frame": None}
+            self.bg = {"app": app or "", "pid": 0, "window": 0, "web": False, "moved": {}, "frame": None, "opened": set(), "own": part}
             if app and app not in self.app_list():
                 self.bg["app"] = ""
 
@@ -287,12 +381,17 @@ class DarwinBackend(object):
 
     @staticmethod
     def _to(bg):
-        return "%d:%d%s" % (bg["pid"], bg["window"], ":web" if bg["web"] else "")
+        return "%d:%d%s%s" % (bg["pid"], bg["window"], ":web" if bg["web"] else "", ":shared" if DarwinBackend.shared.company(bg["pid"]) else "")
 
     def _work_on(self, app, window=0):
         """Input goes to this app from now on."""
-        if app != self.bg["app"] or window:
+        if window and not self.shared.claim(window, self.bg["pid"]):
+            raise ToolError("Another task is working in that window. Use a different one")
+        if app != self.bg["app"]:
+            self.shared.leave(window)
             self.bg.update(app=app, window=window, pid=0)
+        elif window:
+            self.bg.update(window=window)
 
     def _window(self):
         """The window worked on, looked up again if the app was only just chosen."""
@@ -304,13 +403,34 @@ class DarwinBackend(object):
 
     def _read_background(self, exclude_pid):
         bg = self.bg
-        cmd = [self._tool("ax"), "--background"]
-        if bg["window"]:
-            cmd += ["--window", str(bg["window"])]
-        if exclude_pid:
-            cmd += ["--exclude-pid", str(exclude_pid)]
-        who = ["--pid", str(bg["pid"])] if bg["pid"] else [bg["app"]] if bg["app"] else []
-        out = json.loads(run(cmd + who, timeout=15))
+
+        def read(keep=False):
+            cmd = [self._tool("ax"), "--background"]
+            if bg["window"]:
+                cmd += ["--window", str(bg["window"])] + (["--keep"] if keep else [])
+            if exclude_pid:
+                cmd += ["--exclude-pid", str(exclude_pid)]
+            return json.loads(run(cmd + (["--pid", str(bg["pid"])] if bg["pid"] else [bg["app"]] if bg["app"] else []), timeout=15))
+
+        if bg["own"] and not bg["window"]:
+            if not bg["app"]:
+                raise ToolError("No app chosen yet. Open the app or link this part needs first")
+            if self.handles_web(self._bundle(bg["app"])):
+                front = read()
+                if "error" not in front and front.get("window"):
+                    bg.update(app=front["app"], pid=front["pid"])
+                    self._own_window(front)
+        # With others in the same app, its focused window tells who typed last, not where this agent works.
+        out = read(keep=bool(bg["window"]) and self.shared.company(bg["pid"]))
+        window = out.get("window", 0)
+        if "error" not in out and window and not self.shared.claim(window, out["pid"]):
+            if not bg["window"]:
+                bg.update(app=out["app"], pid=out["pid"])
+                self._own_window(out)
+            out = read(keep=True)
+            if "error" not in out and out.get("window") != bg["window"]:  # ours was closed
+                bg["window"] = 0
+                raise ToolError("The window this task worked in is gone, and another task uses the rest of %s. Use another app or open a link again" % out["app"])
         if "error" in out:
             if bg["pid"]:  # it was closed: look for it again next time
                 bg.update(pid=0, window=0)
@@ -320,10 +440,46 @@ class DarwinBackend(object):
         bg.update(app=out["app"], pid=out.get("pid", 0), window=out.get("window", 0), web=bool(out.get("web")), frame=out.get("frame"))
         return out
 
+    def _windows(self, pid):
+        return [w for w in json.loads(run([self._tool("ax"), "--list", str(pid)], timeout=10))["windows"] if w["id"]]
+
+    def _own_window(self, front):
+        """Another agent has the window of this app. Browsers can open one more; elsewhere use a free one."""
+        bg, pid = self.bg, front["pid"]
+        if self.handles_web(self._bundle(bg["app"])):
+            with self._turn(pid):
+                time.sleep(0.25)  # a new window takes the keys at once: let the others' last ones arrive first
+                before = {w["id"] for w in self._windows(pid)}
+                run([self._tool("ax"), "--shortcut", str(pid), "n", "cmd"], timeout=10)
+                for _ in range(30):
+                    time.sleep(0.1)
+                    fresh = [w["id"] for w in self._windows(pid) if w["id"] not in before]
+                    if fresh and self.shared.claim(fresh[0], pid):
+                        bg["window"] = fresh[0]
+                        bg["opened"].add(fresh[0])
+                        return
+        for w in self._windows(pid):
+            if not w["minimized"] and w["title"] and self.shared.claim(w["id"], pid):
+                bg["window"] = w["id"]
+                return
+        raise ToolError("Another task is working in %s, and it has no other window. Use a different app, or wait until that task is done" % bg["app"])
+
+    def _bundle(self, app):
+        try:
+            return self.resolve_app(app)
+        except ToolError:
+            return app
+
+    def _turn(self, pid):
+        """Keys go to the key window of an app, so two agents in one app must not type at the same moment."""
+        return self.shared.turn("app-%d" % pid)
+
     def capture_window(self, path, max_w):
         """Picture of the window worked on. Returns the part of the screen it shows, and its size in pixels."""
         bg = self._window()
-        x, y, w, h, out_w, out_h = [int(n) for n in run([self._tool("capture"), "--window", str(bg["window"]), str(max_w), path], timeout=10).split()]
+        with self.shared.turn("capture"):  # macOS lets one copy of a program capture at a time
+            text = run([self._tool("capture"), "--window", str(bg["window"]), str(max_w), path], timeout=10)
+        x, y, w, h, out_w, out_h = [int(n) for n in text.split()]
         return [x, y], [w, h], out_w, out_h
 
     def reveal(self):
@@ -387,7 +543,8 @@ class DarwinBackend(object):
         if not os.path.isfile(tool):
             return False
         try:
-            run([tool, str(display["id"]), str(pid)] + [str(n) for n in display["pixels"]] + [path], timeout=10)
+            with self.shared.turn("capture"):
+                run([tool, str(display["id"]), str(pid)] + [str(n) for n in display["pixels"]] + [path], timeout=10)
         except (ToolError, OSError, subprocess.SubprocessError):
             return False
         return os.path.isfile(path)
@@ -408,8 +565,9 @@ class DarwinBackend(object):
     def _input(self, actions, timeout=30, delay_ms=None):
         """Play input events with the native helper, or cliclick if it isn't built or lacks a key."""
         if self.bg:
-            to = ["--to", self._to(self._window())]
-            run([self._tool("input")] + to + (["-w", str(delay_ms)] if delay_ms else []) + actions, timeout=timeout)
+            bg = self._window()
+            with self._turn(bg["pid"]):
+                run([self._tool("input"), "--to", self._to(bg)] + (["-w", str(delay_ms)] if delay_ms else []) + actions, timeout=timeout)
             return
         native = os.path.join(BASE, "bin", "input")
         media = any(a.startswith("kp:") and a[3:] in MEDIA_KEYS for a in actions)
@@ -474,11 +632,12 @@ class DarwinBackend(object):
     def paste_text(self, text):
         """Paste through the clipboard in one step, then
         put back whatever text was on the clipboard before."""
-        prev = subprocess.run(["/usr/bin/pbpaste"], capture_output=True, timeout=10).stdout
-        subprocess.run(["/usr/bin/pbcopy"], input=text.encode("utf-8"), timeout=10, check=True)
-        self.press(["cmd"], "v")
-        time.sleep(0.4)
-        subprocess.run(["/usr/bin/pbcopy"], input=prev, timeout=10)
+        with self.shared.turn("clipboard"):
+            prev = subprocess.run(["/usr/bin/pbpaste"], capture_output=True, timeout=10).stdout
+            subprocess.run(["/usr/bin/pbcopy"], input=text.encode("utf-8"), timeout=10, check=True)
+            self.press(["cmd"], "v")
+            time.sleep(0.4)
+            subprocess.run(["/usr/bin/pbcopy"], input=prev, timeout=10)
 
     def press(self, mods, key):
         self.press_sequence([(mods, key)])
@@ -488,9 +647,7 @@ class DarwinBackend(object):
             for mods, key in sequence:
                 # Only the app in front gets shortcuts. For the others, use the menu entry that has it.
                 if "cmd" in mods and len(key) == 1:
-                    out = json.loads(run([self._tool("ax"), "--shortcut", str(self._window()["pid"]), key, ",".join(mods)], timeout=10))
-                    if out.get("used"):
-                        time.sleep(0.05)
+                    if self._menu(key, mods):
                         continue
                 self._input(self._mods_cmd(mods, ["kp:" + key if key in KEYNAMES else "t:" + key]))
             return
@@ -579,6 +736,14 @@ class DarwinBackend(object):
         schemes = {s.casefold() for item in types for s in item.get("CFBundleURLSchemes", [])}
         return {"http", "https"} <= schemes
 
+    def _menu(self, key, mods):
+        bg = self._window()
+        with self._turn(bg["pid"]):
+            run([self._tool("input"), "--to", self._to(bg), "key:"], timeout=5)
+            used = json.loads(run([self._tool("ax"), "--shortcut", str(bg["pid"]), key, ",".join(mods)], timeout=10)).get("used")
+            time.sleep(0.05)
+            return used
+
     def app_open(self, name):
         if self.bg:
             run(["/usr/bin/open", "-g", "-a", name], timeout=30)
@@ -588,9 +753,26 @@ class DarwinBackend(object):
     def open_url(self, url, browser):
         if self.bg:
             target = self.resolve_app(browser or json.loads(run([self._tool("ax"), "--browser"], timeout=5))["browser"])
+            name = self.running_name(target)
+            running = plain_name(name) in {plain_name(n) for n in self.app_list()}
+            if running:
+                self._work_on(name)
+                try:
+                    bg = self._window()
+                except ToolError:
+                    bg = None  # it runs without a window: `open` makes one
+                if bg and (bg["window"] in bg["opened"] or self.shared.company(bg["pid"])):
+                    # `open` would choose the window. Go there by hand in ours, as a person would.
+                    with self._turn(bg["pid"]):
+                        self._menu("l", ["cmd"])
+                        time.sleep(0.1)
+                        # Forward delete removes what the browser would add to complete the address.
+                        self._input(["t:" + url, "w:60", "kp:fwd-delete", "w:30", "kp:return"], timeout=60, delay_ms=2)
+                    return target
             run(["/usr/bin/open", "-g", "-a", target, url], timeout=30)
             verify_app(target, False)
             self._work_on(self.running_name(target))
+            self.bg["own"] = False  # the window this opened is ours already
             return target
         if browser:
             target = self.resolve_app(browser)
@@ -1034,7 +1216,12 @@ def t_background(_s, a):
     if a.get("show"):
         BE.reveal()
         return "shown"
-    BE.background(bool(a.get("on")), a.get("app"))
+    if "hold" in a:
+        BE.shared.hold("app-%d" % BE.bg["pid"] if a["hold"] and BE.bg and BE.bg["pid"] else None)
+        return "held" if a["hold"] else "released"
+    if a.get("browser"):
+        return "yes" if BE.handles_web(BE._bundle(str(a["browser"]))) else "no"
+    BE.background(bool(a.get("on")), a.get("app"), bool(a.get("part")))
     return "background " + ("on" if a.get("on") else "off")
 
 
@@ -1371,9 +1558,11 @@ TOOLS = [
      t_overlay),
     ("background", "macOS: work in one window of one app while it stays behind the others, without the "
                    "person's pointer, keyboard or front app. on: start (with app: in that one, else the app in "
-                   "front) or stop. show: bring that window to the front for the person.",
+                   "front) or stop. show: bring that window to the front for the person. hold: keep other agents "
+                   "in the same app waiting during a batch of input.",
      {"type": "object", "properties": {"on": {"type": "boolean"}, "app": {"type": "string"},
-                                       "show": {"type": "boolean"}}}, t_background),
+                                       "show": {"type": "boolean"}, "hold": {"type": "boolean"}, "part": {"type": "boolean"},
+                                       "browser": {"type": "string", "description": "only answer whether this app opens web links"}}}, t_background),
     ("request_permissions", "macOS: register the app in the privacy panes and raise the "
                             "Screen Recording / Accessibility dialogs.",
      {"type": "object", "properties": {}}, t_request_permissions),
@@ -1470,5 +1659,7 @@ def serve_stdio():
                 sys.stdout.flush()
     finally:
         OVERLAY_MGR.stop()
+        if in_background():  # put windows back where they were, also when we are stopped half way
+            BE.background(False)
 
 

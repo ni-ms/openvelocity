@@ -1,9 +1,10 @@
 // ax: fast, deep accessibility snapshot of an app for the Desktop MCP server.
 //   ax [AppName]   (default: frontmost app)
-//   ax --background [--window id] [AppName | --pid n]   the same for an app that stays behind the others: keeps to
-//     its window, and keeps a sliver of it uncovered because browsers stop drawing when fully covered
+//   ax --background [--window id [--keep]] [AppName | --pid n]   the same for an app that stays behind the others: keeps to
+//     window (with --keep even if another of its windows is in use), and keeps a sliver of it uncovered because browsers stop drawing when fully covered
 //   ax --pick App "title"  id of that window, without bringing it to the front
 //   ax --place pid id x y  put a window (back) somewhere      ax --shortcut pid key mods  use a menu shortcut
+//   ax --list pid  its windows: id, title, minimized
 //   ax --frontmost   ax --running   ax --browser   ax --raise App "title"
 // Prints {"app","windows","truncated","elements":[{path,role,subrole,name,value,center,size}]}
 // Chromium-based apps only build their full tree (page content) when an assistive client asks:
@@ -120,6 +121,10 @@ if argv.first == "--place", argv.count == 5, let pid = pid_t(argv[1]), let x = D
   if let w = list.first(where: { "\(windowID($0))" == argv[2] }) { place(w, CGPoint(x: x, y: y)) }
   show(["placed": true])
 }
+if argv.first == "--list", argv.count == 2, let pid = pid_t(argv[1]) {
+  let list = attr(AXUIElementCreateApplication(pid), "AXWindows") as? [AXUIElement] ?? []
+  show(["windows": list.map { ["id": windowID($0), "title": str(attr($0, "AXTitle")), "minimized": attr($0, "AXMinimized") as? Bool ?? false] as [String: Any] }])
+}
 if argv.first == "--shortcut", argv.count == 4, let pid = pid_t(argv[1]) {
   // An app that is not in front ignores shortcuts, but its menu works. 0 is cmd alone; shift 1, alt 2, ctrl 4, no cmd 8.
   let mods = Set(argv[3].split(separator: ",").map(String.init))
@@ -139,6 +144,7 @@ if argv.first == "--shortcut", argv.count == 4, let pid = pid_t(argv[1]) {
 let background = argv.first == "--background"; if background { argv.removeFirst() }
 var keepTo: UInt32 = 0
 if let i = argv.firstIndex(of: "--window"), i + 1 < argv.count { keepTo = UInt32(argv[i + 1]) ?? 0; argv.removeSubrange(i...(i + 1)) }
+let keep = argv.contains("--keep"); argv.removeAll { $0 == "--keep" }
 let pickMode = argv.first == "--pick"; if pickMode { argv.removeFirst() }
 let raiseMode = argv.first == "--raise"
 if raiseMode { argv.removeFirst() }
@@ -237,7 +243,7 @@ if raiseMode || pickMode {
 // Every window of the app: title, focused/main/minimized, and where it is.
 let focusedWin = attr(app, "AXFocusedWindow").map { $0 as! AXUIElement }
 let windowList: [[String: Any]] = windows.map { w in
-  var d: [String: Any] = ["title": str(attr(w, "AXTitle")), "focused": focusedWin.map { CFEqual($0, w) } ?? false,
+  var d: [String: Any] = ["id": windowID(w), "title": str(attr(w, "AXTitle")), "focused": focusedWin.map { CFEqual($0, w) } ?? false,
                           "main": (attr(w, "AXMain") as? Bool) ?? false, "minimized": (attr(w, "AXMinimized") as? Bool) ?? false]
   if let p = point(attr(w, "AXPosition")), let s = size(attr(w, "AXSize")) { d["center"] = [Int(p.x + s.width / 2), Int(p.y + s.height / 2)]; d["size"] = [Int(s.width), Int(s.height)] }
   return d
@@ -253,7 +259,7 @@ var ordered = windows
 if let f = attr(app, "AXFocusedWindow") { let fw = f as! AXUIElement; ordered.removeAll { CFEqual($0, fw) }; ordered.insert(fw, at: 0) }
 // Behind the others, its focused window is the one last worked in. While the person uses this app themselves,
 // that may be theirs: keep to the window we had.
-if background, keepTo != 0, NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier,
+if background, keepTo != 0, keep || NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier,
    let i = ordered.firstIndex(where: { windowID($0) == keepTo }) { ordered.insert(ordered.remove(at: i), at: 0) }
 var extra: [String: Any] = ["pid": target.processIdentifier]
 if let w = ordered.first, let f = frame(w) {

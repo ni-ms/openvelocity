@@ -1,53 +1,65 @@
-// Picture in picture: a small live view of the window the agent works in, with its cursor. It can sit
+// Picture in picture: a small live view of each window the agent works in, with its cursor. It can sit
 // anywhere, takes no keyboard, and never shows up in what the agent sees.
 import { useEffect, useRef, useState } from "react";
 import Icon, { Pointer } from "./Icon";
 import { onTauriEvent, post, share, startDrag, stream, tauri, until, type Cursor } from "./api";
 import "./pip.css";
 
-interface State { open: boolean; run?: string; app?: string; frame?: [number, number, number, number] }
-const HEAD = 34;
+interface Tile { run: string; owner: string; title?: string; app: string; window: number; frame: [number, number, number, number] }
+const COLORS = ["var(--ag-1)", "var(--ag-2)", "var(--ag-3)", "var(--ag-4)"];
 
 export default function Pip() {
-  const [state, setState] = useState<State>({ open: false });
-  const [image, setImage] = useState("");
-  const [cursor, setCursor] = useState<Cursor | null>(null);
-  const [status, setStatus] = useState("");
-  const { frame } = state, ratio = frame && frame[2] ? frame[3] / frame[2] : 0.65;
+  const [tiles, setTiles] = useState<Tile[]>([]);
+  const [images, setImages] = useState<Record<number, string>>({});
+  const [cursors, setCursors] = useState<Record<string, Cursor>>({});
+  const [states, setStates] = useState<Record<string, string>>({});
+  const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => until(stream(["pip", "pip-frame", "cursor", "run-state"], (m) => {
-    if (m.type === "pip") setState((p) => share(p, m));
-    else if (m.type === "pip-frame") setImage(m.image);
-    else if (m.type === "cursor") setCursor(m.cursor);
-    else if (m.type === "run-state") setStatus(m.run.state);
+    if (m.type === "pip") { if (m.open) setTiles((p) => share(p, m.tiles)); }
+    else if (m.type === "pip-frame") setImages((p) => ({ ...p, [m.window]: m.image }));
+    else if (m.type === "cursor") setCursors((p) => ({ ...p, [m.cursor.runId]: m.cursor }));
+    else if (m.type === "run-state") setStates((p) => (p[m.run.id] === m.run.state ? p : { ...p, [m.run.id]: m.run.state }));
   })), []);
 
-  // Keep the shape of the window it shows, whatever width you drag it to.
-  const wanted = useRef(ratio);
-  wanted.current = ratio;
+  // The window is as high as what it shows, whatever width you drag it to.
   useEffect(() => {
-    const fit = () => void tauri("fit_pip", { w: innerWidth, h: Math.round(innerWidth * wanted.current) + HEAD });
-    fit();
+    const fit = () => { if (box.current) void tauri("fit_pip", { w: innerWidth, h: box.current.offsetHeight }); };
+    const ro = new ResizeObserver(fit);
+    ro.observe(box.current!);
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const resized = () => { clearTimeout(timer); timer = setTimeout(fit, 200); };
-    const off = until(onTauriEvent("tauri://resize", resized));
-    return () => { clearTimeout(timer); off(); };
-  }, [ratio]);
+    const off = until(onTauriEvent("tauri://resize", () => { clearTimeout(timer); timer = setTimeout(fit, 200); }));
+    return () => { ro.disconnect(); clearTimeout(timer); off(); };
+  }, []);
 
-  const at = cursor && frame && cursor.runId === state.run && cursor.x !== null && cursor.y !== null
-    ? [(cursor.x - frame[0]) / frame[2], (cursor.y - frame[1]) / frame[3]] : null;
-  const paused = status === "paused", doing = paused ? "Paused" : status === "review" ? "Waiting for you" : status === "done" ? "Done" : cursor?.label || "Working";
+  const doing = (t: Tile) => {
+    const text = states[t.run] === "paused" ? "Paused" : states[t.run] === "review" ? "Waiting for you" : states[t.run] === "done" ? "Done" : cursors[t.run]?.label || "Working";
+    return text[0].toUpperCase() + text.slice(1);
+  };
+  const reveal = (t: Tile) => <button className="pip-btn" aria-label={`Show ${t.app}`} onClick={() => post("/api/pip", { reveal: t.run }).catch(() => {})}><Icon name="sent" /></button>;
+  const one = tiles.length === 1 ? tiles[0] : undefined;
   return (
-    <div className="pip" data-state={status}>
+    <div className="pip" ref={box}>
       <div className="pip-head" onMouseDown={(e) => { if (!(e.target as Element).closest("button")) startDrag(e); }}>
-        <span className="pip-title"><b>{state.app ?? "Starting"}</b>{doing[0].toUpperCase() + doing.slice(1)}</span>
-        <button className="pip-btn" aria-label="Show the window" onClick={() => post("/api/pip", { reveal: true }).catch(() => {})}><Icon name="sent" /></button>
+        <span className="pip-title">{one ? <><b>{one.app}</b>{doing(one)}</> : tiles.length ? <b>{tiles.length} windows at once</b> : <b>Starting</b>}</span>
+        {one && reveal(one)}
         <button className="pip-btn" aria-label="Close" onClick={() => post("/api/pip", { close: true }).catch(() => {})}><Icon name="close" /></button>
       </div>
-      <div className="pip-view" onMouseDown={startDrag}>
-        {image ? <img src={`data:image/jpeg;base64,${image}`} alt={`Live view of ${state.app ?? "the window"}`} draggable={false} /> : <span className="hint">Waiting for the picture</span>}
-        {at && at[0] >= 0 && at[0] <= 1 && at[1] >= 0 && at[1] <= 1 && cursor &&
-          <span className="pip-cursor" style={{ left: `${at[0] * 100}%`, top: `${at[1] * 100}%` }}><Pointer color="var(--ag-2)" size={20} /></span>}
+      <div className={tiles.length > 1 ? "pip-grid" : undefined}>
+        {tiles.map((t) => {
+          const c = cursors[t.run], [x, y, w, h] = t.frame, image = images[t.window], color = COLORS[(c?.color ?? 1) % 4];
+          const at = c && c.x !== null && c.y !== null ? [(c.x - x) / w, (c.y - y) / h] : null;
+          return (
+            <div key={t.run} className="pip-tile" data-state={states[t.run]}>
+              <div className="pip-view" style={{ aspectRatio: one ? `${w} / ${h}` : "16 / 10" }} onMouseDown={startDrag}>
+                <div className="pip-shot" style={{ aspectRatio: `${w} / ${h}`, ...(w / h > 1.6 || one ? { width: "100%" } : { height: "100%" }) }}>
+                  {image && <img src={`data:image/jpeg;base64,${image}`} alt={`Live view of ${t.app}`} draggable={false} />}
+                  {at && at[0] >= 0 && at[0] <= 1 && at[1] >= 0 && at[1] <= 1 && <span className="pip-cursor" style={{ left: `${at[0] * 100}%`, top: `${at[1] * 100}%` }}><Pointer color={color} size={20} /></span>}
+                </div>
+              </div>
+              {!one && <div className="pip-label"><span className="pip-dot" style={{ background: color }} /><span className="pip-title"><b>{t.title ?? t.app}</b>{doing(t)}</span>{reveal(t)}</div>}
+            </div>);
+        })}
       </div>
     </div>
   );

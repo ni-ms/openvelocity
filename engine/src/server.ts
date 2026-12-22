@@ -40,6 +40,8 @@ function settings() {
     stopWords: s.stopWords ?? "stop, cancel",
     // Work in one window behind the others, with a cursor of its own (macOS), instead of with your mouse.
     background: s.background === true && process.platform === "darwin",
+    // How many windows it may work in at once, for separate tasks and for parts of one.
+    parallel: Math.min(4, Math.max(1, Math.round(Number(s.parallel ?? 3)) || 1)),
     pip: (["off", "background", "always"].includes(s.pip) ? s.pip : "background") as "off" | "background" | "always",
     takeover: s.takeover ?? true, blockedApps: s.blockedApps ?? "",
     logging: s.logging !== false,
@@ -95,26 +97,40 @@ orch.on("run", () => { if ([...orch.runs.values()].some((r) => BUSY.includes(r.s
 takeover.on("human", (kind, pid) => { if (settings().takeover && orch.takeOver(kind, pid)) live.stop(); });
 
 orch.background = () => settings().background;
-// A small live view of the window it works in. Closing it keeps it closed for the rest of that task.
+orch.parallel = () => settings().parallel;
+orch.newDesktop = () => new Desktop();
+// A small live view of the windows it works in. Closing it keeps it closed for the rest of those tasks.
 const pip = new Pip();
-const PIP_CLOSED = { type: "pip", open: false };
-let pipState: { type: string; open: boolean; run?: string; [key: string]: unknown } = PIP_CLOSED, pipHidden = "", pipEnd: ReturnType<typeof setTimeout> | undefined;
-function closePip(): void {
-  clearTimeout(pipEnd);
-  pip.stop();
-  if (pipState.open) broadcast(pipState = PIP_CLOSED);
-}
-orch.on("desk", (d: { run: string; app: string; pid: number; window: number; frame: number[]; background: boolean } | null) => {
-  takeover.hold(d?.background ? d.pid : 0);
-  clearTimeout(pipEnd);
-  if (!d) { pipEnd = setTimeout(closePip, 2500); return; } // long enough to see how it ended
+interface Desk { owner: string; title?: string; app: string; pid: number; window: number; frame: number[]; background: boolean }
+const desks = new Map<string, Desk>(), over = new Set<string>(), pipHidden = new Set<string>(); // by run; over: finished, still shown for a moment
+const PIP_CLOSED = { type: "pip", open: false, tiles: [] as object[] };
+let pipState = PIP_CLOSED;
+function showPip(): void {
   const { pip: when } = settings();
-  if (d.run === pipHidden || when === "off" || (when === "background" && !d.background)) return closePip();
-  pip.follow(d.window);
-  const next = { type: "pip", open: true, run: d.run, app: d.app, frame: d.frame };
+  const seen = [...desks].filter(([, d]) => !pipHidden.has(d.owner) && (when === "always" || (when === "background" && d.background)));
+  if (!seen.length) {
+    pip.stop();
+    if (pipState.open) broadcast(pipState = PIP_CLOSED);
+    return;
+  }
+  pip.follow(seen.map(([, d]) => d.window));
+  const next = { type: "pip", open: true, tiles: seen.map(([run, d]) => ({ run, owner: d.owner, title: d.title, app: d.app, window: d.window, frame: d.frame })) };
   if (JSON.stringify(next) !== JSON.stringify(pipState)) broadcast(pipState = next);
+}
+orch.on("desk", (run: string, d: Desk | null) => {
+  if (d) {
+    // Whoever takes over from a finished one (a helper from its task, or the other way round) replaces it at once.
+    for (const id of over) if (desks.get(id)?.owner === d.owner) desks.delete(id);
+    over.delete(run);
+    desks.set(run, d);
+  } else if (desks.has(run)) {
+    over.add(run);
+    setTimeout(() => { if (over.delete(run)) { desks.delete(run); showPip(); } }, 2500); // long enough to see how it ended
+  }
+  takeover.hold([...desks].filter(([id, x]) => x.background && !over.has(id)).map(([, x]) => x.pid));
+  showPip();
 });
-pip.on("frame", (image: string) => { if (pipState.open) broadcast({ type: "pip-frame", image }); });
+pip.on("frame", (window: number, image: string) => { if (pipState.open) broadcast({ type: "pip-frame", window, image }); });
 function stopAll(): void {
   explicitlyOpened = false;
   for (const r of orch.runs.values()) if (BUSY.includes(r.state)) orch.stop(r.id);
@@ -198,7 +214,7 @@ const server = http.createServer(async (req, res) => {
       if (id !== null && !run) return send(404, { error: "no such session" });
       if (!run || selected !== run) {
         live.resetConversation();
-        orch.pauseOthers(run?.id);
+        orch.pauseOthers(run?.id, false);
       }
       if (run) orch.emitRun(run);
       select(run, true);
@@ -208,7 +224,7 @@ const server = http.createServer(async (req, res) => {
     let m = p.match(/^\/api\/runs\/([\w-]+)\/(approve|stop|confirm|deny|resume)$/);
     if (m && req.method === "POST") {
       const run = orch.runs.get(m[1]); if (!run) return send(404, { error: "no run" });
-      if (selected !== run && ["resume", "approve", "confirm"].includes(m[2])) return send(409, { error: "Open this task before resuming it." });
+      if (selected?.id !== (run.parent ?? run.id) && ["resume", "approve", "confirm"].includes(m[2])) return send(409, { error: "Open this task before resuming it." });
       if (m[2] === "approve" || m[2] === "confirm") orch.approve(run.id);
       if (m[2] === "stop") {
         if (selected === run) { explicitlyOpened = false; live.resetConversation(); }
@@ -250,12 +266,12 @@ const server = http.createServer(async (req, res) => {
     if (p === "/api/sessions" && req.method === "GET") {
       // Live sessions first, then saved ones; newest first; one entry per session.
       const seen = new Set<string>(); const out: any[] = [];
-      const live = [...orch.runs.values()].sort((a, b) => (b.messages.at(-1)?.t ?? b.startedAt) - (a.messages.at(-1)?.t ?? a.startedAt));
+      const live = [...orch.runs.values()].filter((r) => !r.parent).sort((a, b) => (b.messages.at(-1)?.t ?? b.startedAt) - (a.messages.at(-1)?.t ?? a.startedAt));
       for (const r of live) { seen.add(r.id); out.push({ id: r.id, request: r.request, state: r.state, at: r.messages.at(-1)?.t ?? r.startedAt, last: r.messages.at(-1)?.text ?? "" }); }
       for (const r of memory.runs(100)) if (!seen.has(r.id)) out.push({ id: r.id, request: r.request, state: r.outcome, at: r.created_at, last: "" });
       return send(200, out.slice(0, 60));
     }
-    if (p === "/api/runs" && req.method === "GET") return send(200, { live: [...orch.runs.values()].slice(-20).reverse(), history: memory.runs() });
+    if (p === "/api/runs" && req.method === "GET") return send(200, { live: [...orch.runs.values()].filter((r) => !r.parent).slice(-20).reverse(), history: memory.runs() });
     if (p === "/api/models" && req.method === "GET") {
       // The chosen provider's own model list (opencode's, or GET {base}/models), never a built-in list.
       // A provider that uses your login can be looked at before it is saved.
@@ -290,8 +306,8 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === "/api/pip" && req.method === "POST") {
       const b = await body(req);
-      if (b.close) { pipHidden = String(pipState.run ?? ""); closePip(); }
-      if (b.reveal) await orch.reveal();
+      if (b.close) { for (const d of desks.values()) pipHidden.add(d.owner); showPip(); }
+      if (typeof b.reveal === "string") await orch.reveal(b.reveal);
       return send(200, { ok: true });
     }
     if (p === "/api/ask" && req.method === "POST") {
@@ -311,13 +327,14 @@ server.on("upgrade", (req, sock, head) => {
   wss.handleUpgrade(req, sock, head, (ws) => {
     const topics = new URL(req.url ?? "/", "http://x").searchParams.get("topics");
     feed.add(ws, topics ? topics.split(",") : []);
-    const recent = [...orch.runs.values()].slice(-5);
+    const recent = [...orch.runs.values()].filter((r) => !r.parent).slice(-5);
     if (selected && !recent.includes(selected)) recent.push(selected);
+    recent.push(...[...orch.runs.values()].filter((r) => recent.some((o) => o.id === r.parent))); // and their helpers
     for (const run of recent) feed.run(run, ws);
     feed.send({ type: "selection", id: selected?.id ?? null } as { type: string }, ws);
     feed.send({ type: "live", live: live.state } as { type: string }, ws);
     feed.send(pipState, ws);
-    if (pip.last) feed.send({ type: "pip-frame", image: pip.last } as { type: string }, ws);
+    for (const [window, image] of pip.last) feed.send({ type: "pip-frame", window, image } as { type: string }, ws);
     for (const c of cursors.agents.values()) feed.send({ type: "cursor", cursor: c } as { type: string }, ws);
   });
 });

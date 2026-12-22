@@ -198,7 +198,7 @@ class TargetingTest(DispatchTestCase):
             tool("scroll", direction="down", amount=2)
             self.assertEqual(calls[-1][3], "s:0,-80,200,170")
             tool("press_key", keys=["cmd+v", "cmd+shift+k", "return"])
-            self.assertEqual(calls[-4:], [["ax", "--shortcut", "7", "v", "cmd"], ["ax", "--shortcut", "7", "k", "cmd,shift"],
+            self.assertEqual([c for c in calls[-6:] if c[-1] != "key:"], [["ax", "--shortcut", "7", "v", "cmd"], ["ax", "--shortcut", "7", "k", "cmd,shift"],
                                           ["input", "--to", "7:9:web", "kd:cmd,shift", "t:k", "ku:cmd,shift"], ["input", "--to", "7:9:web", "kp:return"]])
             tool("app", action="open", name="Orbit")
             self.assertEqual([c for c in calls if c[0] == "open"], [["open", "-g", "-a", "Orbit"]])
@@ -322,6 +322,45 @@ class TargetingTest(DispatchTestCase):
                 result = self.call_tool(name, {"expect_app": "Editor"})["result"]
                 self.assertTrue(result["isError"])
                 self.assertIn("refusing input", result["content"][0]["text"])
+
+
+@unittest.skipIf(sys.platform == "win32", "needs POSIX file locks")
+class SharedTest(unittest.TestCase):
+    """Two servers at once. Locks belong to open files, so two objects stand in for two processes."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.a, self.b = desktop.Shared(), desktop.Shared()
+        self.a.dir = self.b.dir = folder.name
+
+    def test_a_window_belongs_to_one_agent(self):
+        self.assertTrue(self.a.claim(5, 70))
+        self.assertTrue(self.a.claim(5, 70), "again is fine")
+        self.assertFalse(self.b.claim(5, 70))
+        self.assertEqual((self.a.taken(5), self.b.taken(5)), (False, True))
+        self.assertEqual((self.a.company(70), self.b.company(70), self.b.company(71)), (False, True, False))
+        self.a.leave()
+        self.assertFalse(self.b.company(70), "an old file alone means nothing")
+        self.assertTrue(self.b.claim(5, 70))
+
+    def test_turns_nest_and_a_held_one_keeps_others_waiting(self):
+        import threading
+        order = []
+        self.a.hold("app-1")
+        with self.a.turn("app-1"):  # does not wait for itself
+            order.append("a")
+
+        def other():
+            with self.b.turn("app-1"):
+                order.append("b")
+        waiting = threading.Thread(target=other)
+        waiting.start()
+        waiting.join(0.1)
+        self.assertEqual(order, ["a"])
+        self.a.hold(None)
+        waiting.join(2)
+        self.assertEqual(order, ["a", "b"])
 
 
 class OpenUrlTest(DispatchTestCase):

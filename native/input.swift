@@ -1,15 +1,16 @@
 // Mouse and keyboard input as native events. Understands the subset of cliclick's commands that
 // desktop.py uses, but works where cliclick's key presses are ignored (e.g. Return in some address
 // bars) and paces events itself instead of 20 ms or more after each one.
-// input [--dry-run] [--to pid:window[:web]] [-w ms-between-characters] command...
+// input [--dry-run] [--to pid:window[:web][:shared]] [-w ms-between-characters] command...
 //   m:x,y move  c/dc/tc/rc:x,y click  dd/dm/du:x,y drag  s:dx,dy,x,y scroll  w:ms wait
-//   kd:cmd,shift  ku:cmd,shift  kp:return  t:text  off: (with --to) stop treating the window as active
+//   kd:cmd,shift  ku:cmd,shift  kp:return  t:text  off: / key: (with --to) stop treating the window as active / only make it get the keys
 // --to sends everything to one window of one app, which may be behind others. The pointer, the app in
 //   front and its keyboard stay with the person using the computer. web: the app is built on Chromium.
+//   shared: others type in other windows of this app, so make sure keys arrive in this one.
 // input --watch [pid]   report that a person is using the mouse or keyboard (never which key or where),
 //   ignoring input sent by programs and input to the app with that pid. Prints move | click | scroll | key | stop,
-//   and for the last three the pid of the app that got it. "hold <pid>" on stdin: that app is worked on in the
-//   background, so if it puts itself in front without the person doing anything, the one before goes back there.
+//   and for the last three the pid of the app that got it. "hold <pid> ..." on stdin: those apps are worked on in the
+//   background, so if one puts itself in front without the person doing anything, the one before goes back there.
 import AppKit
 import Carbon.HIToolbox
 import CoreGraphics
@@ -27,7 +28,7 @@ let MODS: [String: (Int, CGEventFlags)] = [
 
 func watch(own: pid_t) -> Never {
   final class State { var own: pid_t = 0; var path = 0.0; var since = 0.0; var esc = 0.0; var last = ["": 0.0]
-    var front = NSWorkspace.shared.frontmostApplication, before: NSRunningApplication?, uninvited = false, hold: pid_t = 0, asked = 0.0 }
+    var front = NSWorkspace.shared.frontmostApplication, before: NSRunningApplication?, uninvited = false, hold: Set<pid_t> = [], asked = 0.0 }
   let state = State(); state.own = own
   setvbuf(stdout, nil, _IOLBF, 0)
   let kinds: [CGEventType] = [.mouseMoved, .leftMouseDragged, .leftMouseDown, .rightMouseDown, .scrollWheel, .keyDown]
@@ -70,7 +71,7 @@ func watch(own: pid_t) -> Never {
   CFRunLoopAddSource(CFRunLoopGetCurrent(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
   // Leave with the parent: it closes our stdin.
   func giveBack() {
-    guard state.uninvited, state.hold != 0, state.front?.processIdentifier == state.hold, let before = state.before, !before.isTerminated else { return }
+    guard state.uninvited, let front = state.front?.processIdentifier, state.hold.contains(front), let before = state.before, !before.isTerminated else { return }
     state.uninvited = false
     before.activate(options: [])
   }
@@ -85,7 +86,7 @@ func watch(own: pid_t) -> Never {
     giveBack()
   }
   DispatchQueue.global().async {
-    while let line = readLine() { if line.hasPrefix("hold "), let pid = pid_t(line.dropFirst(5)) { DispatchQueue.main.async { state.hold = pid; giveBack() } } }
+    while let line = readLine() { if line.hasPrefix("hold ") { let pids = Set(line.split(separator: " ").compactMap { pid_t($0) }); DispatchQueue.main.async { state.hold = pids; giveBack() } } }
     exit(0)
   }
   Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in if !CGEvent.tapIsEnabled(tap: tap) { CGEvent.tapEnable(tap: tap, enable: true) } }
@@ -127,7 +128,7 @@ struct Target {
   typealias SetPoint = @convention(c) (CGEvent, CGPoint) -> Void
   typealias Record = @convention(c) (UnsafePointer<ProcessSerialNumber>, UnsafePointer<UInt8>) -> Int32
   typealias Lookup = @convention(c) (pid_t, UnsafeMutablePointer<ProcessSerialNumber>) -> Int32
-  let pid: pid_t, window: UInt32, web: Bool, origin: CGPoint
+  let pid: pid_t, window: UInt32, web: Bool, shared: Bool, origin: CGPoint
   let send: Post, field: SetField, place: SetPoint, record: Record, lookup: Lookup
 
   init?(_ text: String) {
@@ -141,7 +142,7 @@ struct Target {
     guard let send = find("SLEventPostToPid", Post.self), let field = find("SLEventSetIntegerValueField", SetField.self),
           let place = find("CGEventSetWindowLocation", SetPoint.self), let record = find("SLPSPostEventRecordTo", Record.self),
           let lookup = find("GetProcessForPID", Lookup.self) else { return nil }
-    self.pid = pid; self.window = window; web = parts.count > 2; origin = frame.origin
+    self.pid = pid; self.window = window; web = parts.contains("web"); shared = parts.contains("shared"); origin = frame.origin
     self.send = send; self.field = field; self.place = place; self.record = record; self.lookup = lookup
   }
 
@@ -149,16 +150,46 @@ struct Target {
   func focus() {
     var psn = ProcessSerialNumber()
     guard lookup(pid, &psn) == 0 else { return }
-    func tell(_ fill: (inout [UInt8]) -> Void) {
+    func tell(_ id: UInt32, _ fill: (inout [UInt8]) -> Void) {
       var bytes = [UInt8](repeating: 0, count: 0xf8)
       bytes[0x04] = 0xf8
-      withUnsafeBytes(of: window.littleEndian) { for (i, b) in $0.enumerated() { bytes[0x3c + i] = b } }
+      withUnsafeBytes(of: id.littleEndian) { for (i, b) in $0.enumerated() { bytes[0x3c + i] = b } }
       fill(&bytes)
       _ = record(&psn, bytes)
     }
-    tell { $0[0x08] = 0x0d; $0[0x8a] = 0x01 }
-    for kind: UInt8 in [1, 2] { tell { $0[0x08] = kind; $0[0x3a] = 0x10; for i in 0x20..<0x30 { $0[i] = 0xff } } }
-    usleep(50_000)
+    // Another window of the app has to let go first, or it often keeps the keys.
+    let holder = keyWindow()
+    if holder != 0, holder != window { tell(holder) { $0[0x08] = 0x0d; $0[0x8a] = 0x02 }; usleep(30_000) }
+    tell(window) { $0[0x08] = 0x0d; $0[0x8a] = 0x01 }
+    if holder != window { usleep(30_000) }
+    for kind: UInt8 in [1, 2] { tell(window) { $0[0x08] = kind; $0[0x3a] = 0x10; for i in 0x20..<0x30 { $0[i] = 0xff } } }
+    usleep(holder == window ? 20_000 : 50_000)
+    guard shared else { return }
+    for turn in 0..<60 {
+      if keyWindow() == window { return }
+      if turn == 25, let own = element() { AXUIElementSetAttributeValue(own, "AXMain" as CFString, kCFBooleanTrue) }
+      usleep(10_000)
+    }
+    fail("The window did not take the keyboard, so nothing was typed. Try again.", 5)
+  }
+  private func element() -> AXUIElement? {
+    var value: AnyObject?
+    AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), "AXWindows" as CFString, &value)
+    return (value as? [AXUIElement])?.first { var id: UInt32 = 0; return windowOf($0, &id) == .success && id == window }
+  }
+  /// The window of the app that gets keys now.
+  private func keyWindow() -> UInt32 {
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.5)
+    var value: AnyObject?, id: UInt32 = 0
+    guard AXUIElementCopyAttributeValue(app, "AXFocusedWindow" as CFString, &value) == .success, let value else { return 0 }
+    return windowOf(value as! AXUIElement, &id) == .success ? id : 0
+  }
+  /// Events wait in the app's queue. Give them time to be handled before someone else changes its key window.
+  func finish() {
+    guard shared else { return }
+    usleep(40_000)
+    for _ in 0..<2 { _ = keyWindow(); usleep(20_000) } // answered between events
   }
 
   /// Work is done: the window should not look active any more.
@@ -185,6 +216,8 @@ struct Target {
 }
 let gesture = Int64(DispatchTime.now().uptimeNanoseconds % 1_000_000_000)
 
+@_silgen_name("_AXUIElementGetWindow") func windowOf(_ el: AXUIElement, _ id: UnsafeMutablePointer<UInt32>) -> AXError
+
 var target: Target? = nil
 if args.first == "--to", args.count > 1 {
   target = Target(args[1])
@@ -198,9 +231,9 @@ let source = CGEventSource(stateID: .hidSystemState)
 var held: CGEventFlags = [], heldNames: [String] = [], dragging: CGPoint? = nil
 let map = layout()
 
-func fail(_ message: String) -> Never {
+func fail(_ message: String, _ code: Int32 = 2) -> Never {
   release()
-  FileHandle.standardError.write((message + "\n").data(using: .utf8)!); exit(2)
+  FileHandle.standardError.write((message + "\n").data(using: .utf8)!); exit(code)
 }
 func pause(_ ms: Int) { if !dry { usleep(UInt32(ms * 1000)) } }
 func post(_ event: CGEvent?, _ flags: CGEventFlags, _ note: String) {
@@ -262,13 +295,14 @@ for sig in [SIGTERM, SIGINT, SIGHUP] {
   w.resume(); watchers.append(w)
 }
 
-if let target, !dry, args.contains(where: { $0.hasPrefix("k") || $0.hasPrefix("t:") }) { target.focus() }
+if let target, !dry, args.contains(where: { $0.hasPrefix("kd:") || $0.hasPrefix("kp:") || $0.hasPrefix("t:") }) { target.focus() }
 for arg in args {
   guard let colon = arg.firstIndex(of: ":") else { fail("unknown command \(arg)") }
   let op = String(arg[..<colon]), value = String(arg[arg.index(after: colon)...])
   switch op {
   case "w": pause(Int(value) ?? 0)
   case "off": target?.release()
+  case "key": target?.focus()
   case "m": mouse(dragging == nil ? .mouseMoved : .leftMouseDragged, point(value)); if dragging != nil { dragging = point(value) }; pause(8)
   case "c", "dc", "tc", "rc":
     let p = point(value), right = op == "rc"
@@ -290,7 +324,13 @@ for arg in args {
       post(e, held, "mouse scroll \(x),\(y)"); pause(12)
     }
   case "dd": approach(point(value)); dragging = point(value); mouse(.leftMouseDown, dragging!, clicks: 1); pause(target == nil ? 20 : 30)
-  case "dm": dragging = point(value); mouse(.leftMouseDragged, dragging!, clicks: target == nil ? 0 : 1); pause(8) // about 125 points a second, like a real mouse
+  case "dm":
+    let from = dragging, to = point(value)
+    dragging = to
+    mouse(.leftMouseDragged, to, clicks: target == nil ? 0 : 1)
+    // About 125 points a second, like a real mouse. Apps in the background react later and merge moves that
+    // come too fast, so give them time at corners.
+    pause(target == nil ? 8 : from.map { hypot($0.x - to.x, $0.y - to.y) > 20 } ?? true ? 32 : 12)
   case "du": let p = point(value); mouse(.leftMouseUp, p, clicks: 1); dragging = nil; pause(8)
   case "kd": for m in value.split(separator: ",") { modifier(String(m), down: true) }
   case "ku": for m in value.split(separator: ",").reversed() { modifier(String(m), down: false) }
@@ -312,3 +352,4 @@ for arg in args {
   }
 }
 release()
+target?.finish()

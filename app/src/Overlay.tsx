@@ -47,7 +47,7 @@ export default function Overlay() {
   }, []);
   useEffect(() => { tauri("set_overlay_interactive", { on: drawing }); }, [drawing]);
 
-  const list = Object.values(cursors).filter(c => c.runId === selected);
+  const list = Object.values(cursors).filter(c => c.owner === selected || c.mode === "background");
   // In the background the screen is yours: no glow, and the cursor shows only where its window does.
   const shown = list.filter((c) => !c.hidden), front = list.some((c) => c.mode !== "background");
   const waiting = selected && waitingByRun[selected];

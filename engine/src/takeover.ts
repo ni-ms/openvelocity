@@ -14,7 +14,7 @@ export type HumanInput = "move" | "click" | "scroll" | "key";
 /** Emits "human" with the kind of input and the app that got it, and "stop" when Esc is pressed twice. */
 export class Takeover extends EventEmitter {
   private proc: ChildProcess | null = null;
-  private held = 0;
+  private held = "";
 
   start(): void {
     if (this.proc || process.platform !== "darwin" || !fs.existsSync(HELPER)) return;
@@ -33,11 +33,12 @@ export class Takeover extends EventEmitter {
     });
   }
 
-  /** This app is worked on in the background (0: none). If it puts itself in front, it is sent back. */
-  hold(pid: number): void {
-    if (pid === this.held) return;
-    this.held = pid;
-    this.proc?.stdin?.write(`hold ${pid}\n`);
+  /** These apps are worked on in the background. If one puts itself in front, it is sent back. */
+  hold(pids: number[]): void {
+    const held = [...new Set(pids)].sort().join(" ");
+    if (held === this.held) return;
+    this.held = held;
+    this.proc?.stdin?.write(`hold ${held}\n`);
   }
 
   stop(): void {

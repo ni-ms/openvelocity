@@ -1,14 +1,14 @@
 // Engine connection: Tauri hands us {port, token}; in a plain browser use ?token=&port=.
-export interface StepRun { verified?: boolean; id: string; label: string; channel: string; state: string; ms?: number; detail?: string; sources?: string[]; after: string[]; startedAt?: number }
+export interface StepRun { /** The run doing it, for a part handed to a helper. */ part?: string; verified?: boolean; id: string; label: string; channel: string; state: string; ms?: number; detail?: string; sources?: string[]; after: string[]; startedAt?: number }
 export interface Message { kind?: string; card?: import("./CompareCard").Card; before?: string; role: "user" | "agent"; text: string; t: number }
 export type PhaseKind = "look" | "think" | "act" | "load" | "wait" | "lookup" | "check" | "you";
 export interface Phase { kind: PhaseKind; ms: number; why?: string }
 export interface Now { kind: PhaseKind; since: number; why?: string }
 export interface Thought { phases?: Phase[]; check?: string; turn: number; t: number; ms: number; effort: string; app: string; image?: boolean; imageError?: string; say?: string; assumptions?: string[]; notes: string[]; plan: string[] }
 export interface Session { id: string; request: string; state: string; at: number; last: string }
-export interface Run { id: string; request: string; state: string; steps: StepRun[]; startedAt: number; totalMs?: number; error?: string; summary?: string; messages: Message[]; thoughts?: Thought[]; now?: Now }
+export interface Run { /** A helper: the task it does a part of. */ parent?: string; title?: string; app?: string; id: string; request: string; state: string; steps: StepRun[]; startedAt: number; totalMs?: number; error?: string; summary?: string; messages: Message[]; thoughts?: Thought[]; now?: Now }
 export interface LiveState { on: boolean; ready: boolean; partial: string; heard: string; error: string }
-export interface Cursor { agent: string; name: string; color: number; x: number | null; y: number | null; state: string; label: string; mode: string; runId: string; hidden?: boolean }
+export interface Cursor { agent: string; name: string; color: number; x: number | null; y: number | null; state: string; label: string; mode: string; runId: string; owner: string; hidden?: boolean }
 
 const SYMBOLS: Record<string, string> = { "\u2026": "...", "\u00d7": "x", "\u2192": "->", "\u2190": "<-", "\u2318": "Cmd ", "\u2325": "Option ", "\u21e7": "Shift ", "\u2303": "Ctrl " };
 /** Show typographic symbols and emoji from models and web pages as plain text. Letters of every language are kept. */

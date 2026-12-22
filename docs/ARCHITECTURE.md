@@ -12,6 +12,12 @@ The OpenCode planner uses a local server with a separate planner profile and no 
 
 `desktop.py` keeps one target window (`DarwinBackend.bg`). While it is set, every tool applies to that window, so the engine works the same way in both modes. `ax --background` reads it and keeps a sliver of it uncovered, `capture --window` takes its picture with its open menus, and `input --to` posts events to its process instead of the shared pointer and keyboard. Command shortcuts go through the app's menu, because only the front app receives them. `input --watch` returns the front to the user's app when the target activates itself. `live` streams the window to the `pip` window through `pip.ts` and the feed. It is a separate program because macOS serves one capture at a time per program.
 
+### Several windows at once
+
+Every run that works gets a `Seat`: its own `Desktop` connection, target window and cursor. `Orchestrator.split` runs the parts of a request as child runs (`Run.parent`), shows each as one step of its task and hands the results back to the planner. The planner only learns about splitting when at least two seats are free. `pauseOthers` lets background tasks go on beside each other up to the limit.
+
+The desktop servers coordinate through file locks (`Shared` in `desktop.py`), which end with their process. A window belongs to one server. Input to the same app, the clipboard and screenshots are taken in turns, and a batch of input keeps its turn (`background hold`). With company in the same app, `input` proves that its window has the keys before typing, and waits until they are processed before the next one may change it.
+
 ### Verification and recovery
 
 The planner proposes an observable condition for a batch in `expect`. The engine checks it against the initial observation, then against the updated one. Navigation ends a batch so the next plan can use fresh coordinates. Keyboard and mouse calls carry the observed app name. On macOS the native helper reads the focused window and lists other windows for switching. App selection resolves bundle file names, declared display names or unique whole-word prefixes, and accepts any of these as the running name. URL dispatch can use a named app or the current app when it registers HTTP and HTTPS.

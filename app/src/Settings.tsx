@@ -180,6 +180,12 @@ function Desktop({ s, save, say }: { s: any; save: Save; say: (text: string, bad
           <option value="background">In the background</option>
         </Select>
       </Row>
+      {s.background && <Row id="parallel" label="Windows at once" hint="For separate tasks, and for requests with independent parts." wide>
+        <Select id="parallel" value={String(s.parallel)} set={(v) => save({ parallel: Number(v) })}>
+          <option value="1">One</option>
+          {[2, 3, 4].map((n) => <option key={n} value={n}>Up to {n}</option>)}
+        </Select>
+      </Row>}
       <Row id="pip" label="Picture in picture" hint="A small live view of its window." wide>
         <Select id="pip" value={s.pip} set={(v) => save({ pip: v })}>
           <option value="background">In the background only</option>

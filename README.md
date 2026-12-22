@@ -42,7 +42,14 @@ Claude Code, Codex and Antigravity only plan: they get no tools of their own, ru
 
 Settings > Desktop > **Where it works** chooses between your screen, with your mouse and keyboard, and the background. In the background the agent works in one window that can stay behind yours, with a cursor of its own. Your pointer, keyboard and front app stay yours. It pauses only when you use the app it is working in. Pressing Esc twice still stops it.
 
-**Picture in picture** is a small live view of that window. Drag it anywhere, resize it from its edges, use the arrow to bring the real window to the front, or close it for the rest of the task. It can also be shown for every task, or never. Its pictures are not saved.
+**Windows at once** sets how many windows it may work in at the same time (3 by default, one to turn it off). Each worker has its own cursor. It is used in two cases:
+
+- You start a new task while another one runs. They go on beside each other.
+- A request has parts that need nothing from each other, take several steps each and happen in different apps or on different websites, such as filling a cart in three shops. The planner may then split it, and puts the results together at the end. It does everything else in one go, because splitting costs more requests. What you say meanwhile reaches the part it is about. A part that needs your approval waits without holding up the others.
+
+Two workers never share a window. In a browser each part opens its own. In other apps, parts take turns.
+
+**Picture in picture** is a small live view of the windows being worked in. Drag it anywhere, resize it from its edges, use the arrow to bring the real window to the front, or close it for the rest of the task. It can also be shown for every task, or never. Its pictures are not saved.
 
 Limits:
 

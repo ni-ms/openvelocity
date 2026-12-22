@@ -1,6 +1,6 @@
 // One task as a conversation. Work between two messages is one card: a line when it is done,
 // a timeline of rounds when opened, and each round opens to its chain of thought.
-import { memo, useEffect, useRef, useState } from "react";
+import { createContext, memo, useContext, useEffect, useRef, useState } from "react";
 import { post, type Message, type Now, type Run, type StepRun, type Thought } from "./api";
 import { ChainOfThought, LiveStep, Mark, phasesOf, slowReason, span, whereItWent, workMs } from "./ChainOfThought";
 import { CompareCard } from "./CompareCard";
@@ -46,10 +46,35 @@ function roundState(steps: StepRun[]): string {
 }
 const count = (n: number) => `${n} ${n === 1 ? "step" : "steps"}`;
 
+const Helpers = createContext<Record<string, Run>>({});
+const send = (id: string, what: string) => () => { post(`/api/runs/${id}/${what}`).catch(() => {}); };
+
+/** One part of a request that was split. Its helper's own work is inside, for as long as the app remembers it. */
+function PartRow({ step }: { step: StepRun }) {
+  const run = useContext(Helpers)[step.part!];
+  const paused = run?.state === "paused", busy = step.state === "running";
+  const doing = paused ? `Paused while you use ${run.app ?? "this app"}` : busy && run ? run.steps.findLast((s) => s.state === "running")?.label ?? (run.app ? `Looking at ${run.app}` : "Starting") : step.detail;
+  const rounds = run ? timeline(run).flatMap((it) => (it.kind === "work" ? it.rounds : [])) : [];
+  return (<>
+    <details className="round part">
+      <summary>
+        <Mark state={paused ? "waiting" : step.state} />
+        <span className="title">{step.label}{doing && <span className="hint">{doing}</span>}</span>
+        {step.ms !== undefined && <span className="num">{span(step.ms)}</span>}
+        <Icon name="chevron" />
+      </summary>
+      <div className="rounds">{rounds.length ? rounds.map((r) => <RoundRow key={r.key} thought={r.thought} steps={r.steps} title={roundTitle(r)} show={false} />) : <span className="hint">No details</span>}</div>
+    </details>
+    {step.state === "blocked" && <div className="actions"><button className="gbtn" onClick={send(step.part!, "deny")}>Skip</button><button className="gbtn solid" onClick={send(step.part!, "confirm")}>Allow</button></div>}
+    {paused && <div className="actions"><button className="gbtn" onClick={send(step.part!, "resume")}>Resume</button></div>}
+  </>);
+}
+
 const RoundRow = memo(function RoundRow({ thought, steps, title, show }: { thought?: Thought; steps: StepRun[]; title: string; show: boolean }) {
   const [choice, setChoice] = useState<boolean | null>(null);
   const open = choice ?? show;
   const phases = phasesOf(thought, steps), slow = slowReason(phases);
+  if (steps[0]?.part) return <div className="parts"><div className="hint">Split into {steps.length} parts, done at the same time</div>{steps.map((s) => <PartRow key={s.id} step={s} />)}</div>;
   return (
     <details className="round" open={open}>
       <summary onClick={(e) => { e.preventDefault(); setChoice(!open); }}>
@@ -81,7 +106,7 @@ function WorkCard({ rounds, state, now }: { rounds: Round[]; state: string; now?
       </summary>
       <div className="rounds">
         {rounds.map(r => <RoundRow key={r.key} thought={r.thought} steps={r.steps} title={roundTitle(r)} show={state === "review" && r === last} />)}
-        {busy && state !== "review" && <LiveStep now={now} step={last?.steps.find((s) => s.state === "running")?.label} />}
+        {busy && state !== "review" && !last?.steps.some((s) => s.part && s.state === "running") && <LiveStep now={now} step={last?.steps.find((s) => s.state === "running")?.label} />}
       </div>
     </details>
   );
@@ -95,20 +120,21 @@ const Bubble = memo(({ message: m }: { message: Message }) => (
   </div>
 ));
 
-export const Thread = memo(function Thread({ run }: { run: Run }) {
+const NONE = {};
+export const Thread = memo(function Thread({ run, helpers = NONE }: { run: Run; helpers?: Record<string, Run> }) {
   const box = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const items = timeline(run);
   // Work that has only just begun has no rounds yet, but there is already something to say.
   const lastWork = items.findLastIndex((it) => it.kind === "work"), lastAsk = items.findLastIndex((it) => it.kind === "message" && it.message.role === "user");
   const fresh = BUSY.has(run.state) && lastWork < lastAsk;
-  const blocked = run.steps.find((s) => s.state === "blocked");
+  const blocked = run.steps.find((s) => s.state === "blocked" && !s.part);
   const act = (what: string, body?: unknown) => () => { post(`/api/runs/${run.id}/${what}`, body).catch(() => {}); };
   useEffect(() => {
     const el = box.current;
     if (el && (pinned.current || run.state === "review")) el.scrollTop = el.scrollHeight;
   }, [run.messages.length, run.steps.length, run.thoughts?.length, run.state]);
-  return (
+  return (<Helpers.Provider value={helpers}>
     <div ref={box} className="thread" onScroll={(e) => {
       const el = e.currentTarget;
       pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
@@ -132,5 +158,5 @@ export const Thread = memo(function Thread({ run }: { run: Run }) {
           <button className="gbtn solid" onClick={act("confirm")}>Allow</button>
         </div>)}
     </div>
-  );
+  </Helpers.Provider>);
 });
