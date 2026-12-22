@@ -1,12 +1,28 @@
 /* The bar and the panel under it. Solid surfaces: web blur cannot see the desktop behind a window, it only costs time. */
-.pill-win { position: fixed; top: 0; left: 0; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
-.pill-win[data-up] { top: auto; bottom: 0; flex-direction: column-reverse; } /* the bar keeps its place and the panel opens above it */
-.pill-win[data-right] { left: auto; right: 0; }
+.pill-win { position: fixed; top: 0; left: 0; padding: 8px; display: flex; flex-direction: column; gap: 8px; --away: -10px; }
+.pill-win[data-up] { top: auto; bottom: 0; flex-direction: column-reverse; --away: 10px; } /* the bar keeps its place and the panel opens above it */
+.pill-win[data-right] { left: auto; right: 0; align-items: flex-end; }
+/* The panel comes out of the bar and goes back into it. Only transform and opacity move, plus the width of
+   the bar, which is cheap: it holds one line. Closing takes as long as CLOSE_MS in Pill.tsx. */
+.pill-bar { width: var(--bar); transition: width .18s var(--ease-out); }
+[data-open] > .pill-bar { width: var(--panel); transition-duration: .26s; }
+.panel { width: 100%; opacity: 0; transform: translateY(var(--away)) scale(.975); transform-origin: top left; transition: transform .18s var(--ease-out), opacity .14s ease-out; }
+[data-up] > .panel { transform-origin: bottom left; }
+[data-right] > .panel { transform-origin: top right; }
+[data-up][data-right] > .panel { transform-origin: bottom right; }
+[data-open] > .panel { opacity: 1; transform: none; transition-duration: .26s, .18s; }
+.pill-bar .icon-chevron { transition: transform .26s var(--ease-out); }
 .pill-bar { flex: none; min-height: 44px; display: flex; align-items: center; gap: 8px; padding: 0 5px 0 6px; border-radius: 22px; background: var(--surface); border: 1px solid var(--line); box-shadow: 0 2px 6px rgba(0, 0, 0, .28); }
-.bar-text { flex: 1; min-width: 0; align-self: stretch; padding: 0; border: 0; background: none; font-size: 13px; line-height: 17px; text-align: left; }
+.bar-text { flex: 1; min-width: 0; align-self: stretch; padding: 0; border: 0; background: none; font-size: 13px; line-height: 17px; text-align: left; cursor: text; }
+.bar-entry { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; }
+.bar-entry input { flex: 1; min-width: 0; height: 40px; padding: 0; border: 0; outline: 0; background: none; font-size: 14px; }
+.bar-entry .gbtn { height: 28px; }
 .bar-text > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .bar-text.asks { padding: 5px 0; }
 .bar-text.asks > span { -webkit-line-clamp: 5; }
+.hover-hint { position: fixed; z-index: 5; max-width: calc(100vw - 12px); display: flex; align-items: center; gap: 8px; padding: 5px 9px; border-radius: 9px; background: var(--raised); border: 1px solid var(--line); box-shadow: 0 4px 14px rgba(0, 0, 0, .35); font-size: 12px; line-height: 16px; pointer-events: none; animation: appear .12s ease-out; }
+.hover-hint.over { flex-wrap: wrap; align-content: center; gap: 1px 8px; padding: 0; border: 0; border-radius: 0; box-shadow: none; background: var(--surface); overflow: hidden; }
+@keyframes appear { from { opacity: 0; } }
 .message.user > .hint { max-width: 85%; text-align: right; }
 .mark { flex: none; display: grid; place-items: center; width: 16px; height: 18px; }
 .mic-pulse { position: absolute; inset: -3px; border-radius: 999px; border: 2px solid var(--rec); animation: pulse 1.4s ease-out infinite; pointer-events: none; }

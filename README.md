@@ -6,19 +6,37 @@ Fast, cloud-brained computer use. Tauri desktop app + TypeScript engine (SQLite)
 
     ./dev.sh
 
-Needs Node.js 22.6+, Rust, Xcode Command Line Tools, Homebrew for cliclick and the opencode CLI (logged in). `./dev.sh` serves the optimised UI; `./dev.sh --hot` reloads it while you edit. The launcher runs setup-mac.sh if desktop helpers are missing or the native reader changed. Requests are planned by OpenCode Go's SubQ Savant (`opencode-go/subq-savant-1.4-free`) by default; change it in the panel -> Settings.
+Needs Node.js 22.6+, Rust, Xcode Command Line Tools, Homebrew for cliclick and the opencode CLI (logged in). `./dev.sh` serves the optimised UI; `./dev.sh --hot` reloads it while you edit. The launcher runs setup-mac.sh if desktop helpers are missing or the native reader changed. Requests are planned by OpenCode Go's SubQ Savant (`opencode-go/subq-savant-1.4-free`) by default; change it in the panel -> Settings > Planner. See [Providers](#providers).
 
 It works with the apps you already have open, your own browser included, through the accessibility tree and the real mouse and keyboard. Turn on Desktop access in the panel's Settings, and allow Accessibility and Screen Recording for the app that starts it (the terminal, when you use `./dev.sh`).
 
-Press Option+Space or expand the pill to read the full reply. Open **Worked for** in a task to see each round, and open a round for its chain of thought: what it looked at, how it decided, what it did and how it checked, with the time each part took and the reason when one was slow. A diagonal arrow marks input sent without a verified result. **All tasks** reopens saved conversations. Press Option+D to annotate the screen.
+Click the bar's text and type: that starts a new task, or steers the one that is running. Press Option+Space or the arrow to read the full reply. Open **Worked for** in a task to see each round, and open a round for its chain of thought: what it looked at, how it decided, what it did and how it checked, with the time each part took and the reason when one was slow. A diagonal arrow marks input sent without a verified result. **All tasks** reopens saved conversations. Point at a button to see what it does and its shortcut.
 
-With the mic on, every sentence is a request. Speech continues the conversation open in the panel, even after its task finished, so follow-ups keep their context. Choose **+ New task** before speaking to start a separate one: it still knows your recent tasks (`recentTasks`, default 6, within `recentTaskHours`, default 72), so "open that file" works. Speech that seems meant for someone else is not acted on, but is passed along with your next request in case it explains it. A sentence ends after `micSilenceSeconds` (default 1.5) of real silence, and nothing is sent while you are still talking. An unfinished sentence waits `waitForRestMs` (default 4000) for the rest. Switching tasks pauses unfinished desktop work and clears pending speech. All of these are in `~/.openvelocity/config.json`.
+| Shortcut | What it does |
+| --- | --- |
+| Option+Space | Open or close the panel |
+| Ctrl+Option+N | New task |
+| Ctrl+Option+T | All tasks |
+| Ctrl+Option+M | Mic on or off |
+| Ctrl+Option+S | Settings |
+| Option+D | Draw on the screen |
+| Esc Esc | Stop the task |
+
+With the mic on, just talk: a sentence starts a task, and while one is running it steers that task. Speech continues the conversation open in the panel, even after its task finished, so follow-ups keep their context. Choose **+ New task** before speaking to start a separate one: it still knows your recent tasks (`recentTasks`, default 6, within `recentTaskHours`, default 72), so "open that file" works. Speech that seems meant for someone else is not acted on, but is passed along with your next request in case it explains it. A sentence ends after `micSilenceSeconds` (default 1.5) of real silence, and nothing is sent while you are still talking. An unfinished sentence waits `waitForRestMs` (default 4000) for the rest. Switching tasks pauses unfinished desktop work and clears pending speech. All of these are in `~/.openvelocity/config.json`.
 
 The bar sits in the bottom right corner. Drag it anywhere by its grip; it opens away from the nearest edge. It folds up when a task starts and stays usable: Stop, the mic and the arrow work at any time. It lets a click through only when the agent clicks exactly where it is. Using the mouse or keyboard yourself pauses the task and turns the mic off.
 
 Engine only (no Tauri): `cd engine && node src/server.ts`, then open the printed URL while `cd app && npx vite` runs.
 
 Run `npm test` in both `engine/` and `app/`. Run `python3 -m unittest discover -s tests` from the repository root with Pillow installed for the Windows image tests.
+
+## Providers
+
+Settings > Planner lists the providers in `engine/providers.json`. OpenCode, Claude Code, OpenAI Codex and Antigravity use the login of the tool installed on this computer (`opencode`, `claude`, `codex`, `agy`), so they need no key, and requests count towards that plan. OpenRouter, Anthropic, OpenAI and custom addresses take an API key.
+
+Claude Code, Codex and Antigravity only plan: they get no tools of their own, run in an empty folder under `~/.openvelocity/assistants`, and any request of theirs for permission is refused. They are kept ready between steps. Nothing is kept in their history. Antigravity always saves a conversation, so the app deletes its own again after each reply.
+
+**Thinking** sets how long the model thinks before each step. Automatic is quick, and thinks longer after something went wrong.
 
 ## Planner and diagnostics
 
@@ -32,7 +50,7 @@ On macOS, using the mouse or keyboard during a task pauses it until you press Re
 
 Review mode gates the first batch of each request. Later approvals depend on the model flagging consequences. A new instruction cancels pending planning and skips remaining steps after the current action.
 
-From `engine/`, run `node benchmark.ts` or `node benchmark.ts provider/model` to measure planning only. This uses one warm-up and three real model calls against a synthetic screen. Usage limits or charges depend on the model. It never executes the returned actions.
+From `engine/`, run `node benchmark.ts [model] [provider]`, for example `node benchmark.ts sonnet claude-code`, to measure planning only. This uses one warm-up and one real model call for each scenario in `scenarios.ts`, against synthetic screens. Usage limits or charges depend on the model. It never executes the returned actions.
 
 Set `contextChars` in `~/.openvelocity/config.json` to tune the separate character budgets for older conversation and action history (default 6000 each). Original and latest requests remain available. The app stores conversations, action history and settings in `~/.openvelocity/openvelocity.db`. New engine logs in `~/.openvelocity/logs/` retain timings, counts and check outcomes by default. Turn them off with **Keep logs** in Settings > Logs, or with `OV_LOG=off`. `OV_LOG=trace` includes sensitive screen text, prompts and inputs. The engine saves no screenshot images in either location. Existing logs are preserved.
 

@@ -5,7 +5,7 @@ import { post, stream, tauri, onTauriEvent, until, type Cursor } from "./api";
 import "./overlay.css";
 
 const AG = ["var(--ag-1)", "var(--ag-2)", "var(--ag-3)", "var(--ag-4)"];
-const STATE_COLOR: Record<string, string> = { waiting: "var(--wait)", error: "var(--rec)", paused: "var(--glass-dim)" };
+const STATE_COLOR: Record<string, string> = { waiting: "var(--wait)", error: "var(--rec)", paused: "var(--dim)" };
 const STATE_WORD: Record<string, string> = { thinking: "thinking", waiting: "your turn", paused: "paused", error: "", done: "done" };
 
 type Tool = "pen" | "arrow" | "box" | "highlight";
@@ -77,8 +77,8 @@ function AgentCursor({ c }: { c: Cursor & { trail: [number, number][] } }) {
       </svg>)}
     <div className={`cur st-${c.state}`} style={{ transform: `translate3d(${c.x}px, ${c.y}px, 0)`, ["--c" as any]: col }} role="img" aria-label={`${c.name}: ${label}`}>
       {(c.state === "thinking" || c.state === "done") && <span className={`ring${c.state === "thinking" ? " pulse" : ""}`} />}
-      <svg width="22" height="26" viewBox="0 0 22 26" aria-hidden="true"><path d="M2 2 L2 21 L7.5 16.2 L11 24 L14.6 22.4 L11.2 14.8 L18.5 14.4 Z" fill={col} stroke="#fff" strokeWidth="2" strokeLinejoin="round" /></svg>
-      <span className="tag">{c.name} <em>{label}</em></span>
+      <svg className="pointer" width="28" height="28" viewBox="0 0 24 24" aria-hidden="true"><path d="M5.1 2.3 21.2 9.2c1.7.7 1.6 3.1-.1 3.7l-5.6 1.8a2 2 0 0 0-1.3 1.3l-1.9 5.6c-.6 1.7-3 1.8-3.7.1L2.3 5.1C1.5 3.3 3.3 1.5 5.1 2.3Z" fill={col} stroke="#fff" strokeWidth="1.8" strokeLinejoin="round" /></svg>
+      <span className="tag"><b>{c.name}</b>{label}</span>
     </div>
   </>);
 }

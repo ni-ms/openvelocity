@@ -97,10 +97,10 @@ export async function tauri<T = unknown>(cmd: string, args?: Record<string, unkn
   return invoke<T>(cmd, args);
 }
 
-export async function onTauriEvent(name: string, fn: () => void): Promise<() => void> {
+export async function onTauriEvent<T = unknown>(name: string, fn: (payload: T) => void): Promise<() => void> {
   if (!(window as any).__TAURI_INTERNALS__) return () => {};
   const { listen } = await import("@tauri-apps/api/event");
-  return listen(name, fn);
+  return listen<T>(name, (e) => fn(e.payload));
 }
 
 /** Move this window: ask the OS to drag it from where the mouse went down. */

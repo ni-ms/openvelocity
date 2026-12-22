@@ -52,7 +52,7 @@ export function Logo({ size = 24 }: { size?: number }) {
 export function Grip({ onMouseDown }: { onMouseDown: (e: React.MouseEvent) => void }) {
   const dots: ReactNode[] = [2, 7, 12].flatMap(y => [2, 6].map(x => <circle key={`${x}${y}`} cx={x} cy={y} r="1.3" />));
   return (
-    <span className="grip" title="Drag to move" onMouseDown={onMouseDown}>
+    <span className="grip" data-tip="Drag to move" onMouseDown={onMouseDown}>
       <svg width="8" height="14" viewBox="0 0 8 14" fill="currentColor" aria-hidden="true">{dots}</svg>
     </span>
   );

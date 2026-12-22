@@ -6,9 +6,9 @@
 
 /* Agent cursor: pointer + ring + name tag */
 .cur { position: absolute; left: 0; top: 0; pointer-events: none; transition: transform .14s var(--ease-out); will-change: transform; }
-.cur svg { display: block; filter: drop-shadow(0 2px 4px rgba(0,0,0,.45)); }
-.cur .tag { position: absolute; left: 18px; top: 20px; white-space: nowrap; background: var(--c); color: #111; font: 600 11.5px var(--font); padding: 3px 8px; border-radius: 6px 10px 10px 10px; box-shadow: 0 4px 12px rgba(0,0,0,.3); }
-.cur .tag em { font-style: normal; font-weight: 500; opacity: .8; }
+.cur .pointer { display: block; margin: -3px 0 0 -3px; overflow: visible; filter: drop-shadow(0 2px 3px rgba(0,0,0,.35)); } /* the tip marks the exact spot */
+.cur .tag { position: absolute; left: 20px; top: 22px; display: flex; gap: 6px; white-space: nowrap; background: var(--surface); color: var(--text); font: 500 12px/16px var(--font); padding: 4px 10px; border-radius: 12px; border: 1px solid var(--line); box-shadow: 0 4px 12px rgba(0,0,0,.3); }
+.cur .tag b { font-weight: 600; color: var(--c); }
 .cur .ring { position: absolute; left: -14px; top: -14px; width: 28px; height: 28px; border-radius: 50%; border: 2px solid var(--c); opacity: .9; }
 .cur .ring.pulse { animation: pulse 1.2s ease-out infinite; }
 .trail { position: absolute; pointer-events: none; }

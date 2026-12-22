@@ -1,12 +1,30 @@
 {
-  "_comment": "Model providers shown in Settings. kind: openai (OpenAI-compatible chat completions), anthropic, or opencode. variants: reasoning levels a model accepts although OpenCode does not list them; the planner uses \"minimal\" for ordinary steps. Add your own entries here; a matching file at ~/.openvelocity/providers.json overrides this one.",
+  "_comment": "Model providers shown in Settings. kind: openai (OpenAI-compatible chat completions), anthropic, opencode, or an assistant signed in on this computer (claude-code, codex, antigravity). An empty model means the assistant's own default. variants: reasoning levels a model accepts although OpenCode does not list them; the planner uses \"minimal\" for ordinary steps. Add your own entries here; a matching file at ~/.openvelocity/providers.json overrides this one.",
   "providers": {
     "opencode": {
-      "label": "OpenCode (uses your opencode login)",
+      "label": "OpenCode (your login)",
       "kind": "opencode",
       "baseUrl": "",
       "model": "opencode-go/subq-savant-1.4-free",
       "variants": { "opencode-go/subq-savant-1.4-free": ["minimal"] }
+    },
+    "claude-code": {
+      "label": "Claude Code (your login)",
+      "kind": "claude-code",
+      "baseUrl": "",
+      "model": "sonnet"
+    },
+    "codex": {
+      "label": "OpenAI Codex (your login)",
+      "kind": "codex",
+      "baseUrl": "",
+      "model": ""
+    },
+    "antigravity": {
+      "label": "Antigravity (your login)",
+      "kind": "antigravity",
+      "baseUrl": "",
+      "model": ""
     },
     "openrouter": {
       "label": "OpenRouter",
@@ -24,12 +42,6 @@
       "label": "OpenAI",
       "kind": "openai",
       "baseUrl": "https://api.openai.com/v1",
-      "model": ""
-    },
-    "gemini": {
-      "label": "Gemini",
-      "kind": "openai",
-      "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
       "model": ""
     },
     "custom": {

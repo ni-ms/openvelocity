@@ -5,7 +5,7 @@ import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { ownWindows, type Desktop } from "./desktop.ts";
 import type { Memory } from "./memory.ts";
-import { chat, extractJson, supportsImages, type ProviderConfig } from "./providers.ts";
+import { chat, effortFor, extractJson, supportsImages, type ProviderConfig } from "./providers.ts";
 import { fromPaths, fit, simplify, smooth } from "./draw.ts";
 import { Cursors, type CursorEvt } from "./cursors.ts";
 import { webSearch, readPage } from "./research.ts";
@@ -520,13 +520,13 @@ export class Orchestrator extends EventEmitter {
         // Entering content can go wrong in ways the planner overlooks. A second, short look runs at the
         // same time, and a problem it finds stops the plan before anything is built on it.
         const entered = pending && !pending.reviewed && obs.image && pending.steps.some((x) => x.state === "done" && /^(type|paste|drag|drag_path)$/.test(x.channel));
-        const cautious = careful || (Boolean(stalled) && obs.image === pending?.image) || again !== undefined;
+        const effort = effortFor(cfg.thinking, careful || (Boolean(stalled) && obs.image === pending?.image) || again !== undefined);
         careful = false;
         let r, problem = "", decided = false; // after the decision a late review no longer counts
         const review = entered ? this.review(run, cfg, obs, pending!.steps, roundSignal) : Promise.resolve("");
         void review.then((p) => { if (p && !decided && !round.signal.aborted) { problem = p; round.abort(); } });
         try {
-          r = await chat(cfg, SYSTEM_PROMPT, user, roundSignal, obs.image, cautious ? "low" : "quick", () => clock.explain("The model seemed stuck, so it was asked again."));
+          r = await chat(cfg, SYSTEM_PROMPT, user, roundSignal, obs.image, effort, () => clock.explain("The model seemed stuck, so it was asked again."));
           if (entered) { clock.start("check", "A second look at what was just entered."); await Promise.race([review, sleep(5000)]); }
           decided = true;
           if (entered && !problem) { pending!.reviewed = true; wrong = 0; }
@@ -571,7 +571,7 @@ export class Orchestrator extends EventEmitter {
         if (turn === 0 && t.assumptions?.length) run.graph = { assumptions: t.assumptions };
         if (t.say) this.log(run, t.say);
         (run.thoughts ??= []).push({
-          phases: clock.give(), turn, t: Date.now(), ms: Math.round(performance.now() - tm), effort: "low", app: obs.app, image: Boolean(obs.image), imageError: obs.imageError,
+          phases: clock.give(), turn, t: Date.now(), ms: Math.round(performance.now() - tm), effort, app: obs.app, image: Boolean(obs.image), imageError: obs.imageError,
           say: t.say, assumptions: t.assumptions,
           notes: history.slice(Math.max(0, notesFrom - 6), notesFrom).filter(h => !h.startsWith("Input sent: ")).map((h) => h.slice(0, 400)),
           plan: (t.actions ?? []).map((a) => describe(a, obs.byId)).concat(t.question ? [`Ask: ${t.question}`] : [], t.done && !(t.actions ?? []).length ? ["Finish"] : []),

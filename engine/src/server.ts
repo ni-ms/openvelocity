@@ -5,8 +5,9 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { WebSocketServer } from "ws";
 import { Desktop, cli } from "./desktop.ts";
 import { Memory } from "./memory.ts";
-import { Orchestrator, type Run } from "./orchestrator.ts";
-import { PRESETS, opencodeModels, listModels, chat, extractJson, type ProviderConfig } from "./providers.ts";
+import { Orchestrator, SYSTEM_PROMPT, type Run } from "./orchestrator.ts";
+import { PRESETS, listModels, chat, extractJson, ownLogin, prepare, type ProviderConfig, type Thinking } from "./providers.ts";
+import * as assistants from "./assistants.ts";
 import * as ocServer from "./opencode-server.ts";
 import { Live } from "./live.ts";
 import { log, clean, setLogging, LOG_DIR, currentLogFile } from "./log.ts";
@@ -24,11 +25,14 @@ const cursors = new Cursors();
 const orch = new Orchestrator(desktop, memory, cursors);
 
 function settings() {
-  const s = JSON.parse(memory.get("settings") ?? "{}");
+  let s = JSON.parse(memory.get("settings") ?? "{}");
+  // A provider that is no longer offered: start over with the first one, keep every other setting.
+  if (!PRESETS[s.provider]) s = { ...s, provider: Object.keys(PRESETS)[0], apiKey: "", baseUrl: "", model: "" };
   return {
-    provider: s.provider ?? Object.keys(PRESETS)[0], apiKey: s.apiKey ?? "", baseUrl: s.baseUrl ?? "",
+    provider: s.provider as string, apiKey: s.apiKey ?? "", baseUrl: s.baseUrl ?? "",
     // The model in use: the one you picked, else the provider's default (set in providers.json).
-    model: s.model || (PRESETS[s.provider ?? Object.keys(PRESETS)[0]]?.model ?? ""),
+    model: s.model || PRESETS[s.provider].model,
+    thinking: (["quick", "balanced", "thorough"].includes(s.thinking) ? s.thinking : "auto") as Thinking,
     autoApprove: s.autoApprove ?? true,
     liveEngine: (s.liveEngine ?? "apple") as "apple" | "cloud", wakeWord: s.wakeWord ?? "",
     sttBaseUrl: s.sttBaseUrl ?? "", sttKey: s.sttKey ?? "", sttModel: s.sttModel ?? "",
@@ -40,11 +44,11 @@ function settings() {
 setLogging(settings().logging);
 function providerConfig(): ProviderConfig | null {
   const s = settings();
-  const preset = PRESETS[s.provider] ?? PRESETS.custom;
+  const preset = PRESETS[s.provider];
   const apiKey = s.apiKey || process.env.OV_API_KEY || "";
-  const model = s.model || preset.model;
-  if (!model || (!apiKey && preset.kind !== "opencode" && s.provider !== "custom")) return null;
-  return { kind: preset.kind, baseUrl: s.baseUrl || preset.baseUrl, apiKey, model };
+  if (assistants.isAssistant(preset.kind)) return { kind: preset.kind, baseUrl: "", apiKey: "", model: s.model, thinking: s.thinking };
+  if (!s.model || (!apiKey && !ownLogin(preset.kind) && s.provider !== "custom")) return null;
+  return { kind: preset.kind, baseUrl: s.baseUrl || preset.baseUrl, apiKey, model: s.model, thinking: s.thinking };
 }
 const publicSettings = () => { const s = settings(); return { ...s, apiKey: s.apiKey ? "****" + s.apiKey.slice(-4) : "", hasKey: Boolean(s.apiKey), sttKey: s.sttKey ? "****" + s.sttKey.slice(-4) : "" }; };
 
@@ -210,7 +214,7 @@ const server = http.createServer(async (req, res) => {
       orch.continueRun(run, text, cfg, Boolean(b.review) || !settings().autoApprove);
       return send(200, runView(run));
     }
-    if (p === "/api/providers" && req.method === "GET") return send(200, Object.entries(PRESETS).map(([id, v]) => ({ id, label: v.label, kind: v.kind, hasBaseUrl: Boolean(v.baseUrl) })));
+    if (p === "/api/providers" && req.method === "GET") return send(200, Object.entries(PRESETS).map(([id, v]) => ({ id, label: v.label, kind: v.kind, ownLogin: ownLogin(v.kind), model: v.model, hasBaseUrl: Boolean(v.baseUrl) })));
     if (p === "/api/logs" && req.method === "GET") return send(200, { dir: LOG_DIR, file: currentLogFile() });
     if (p === "/api/log" && req.method === "POST") { const b = await body(req); log(`ui.${String(b.event ?? "event").slice(0, 40)}`, { window: b.window, ...(b.data ?? {}) }, b.level === "error" ? "error" : "info"); return send(200, { ok: true }); }
     if (p === "/api/lessons" && req.method === "GET") return send(200, memory.lessons());
@@ -228,10 +232,12 @@ const server = http.createServer(async (req, res) => {
     if (p === "/api/runs" && req.method === "GET") return send(200, { live: [...orch.runs.values()].slice(-20).reverse(), history: memory.runs() });
     if (p === "/api/models" && req.method === "GET") {
       // The chosen provider's own model list (opencode's, or GET {base}/models), never a built-in list.
-      const s = settings(); const preset = PRESETS[s.provider] ?? PRESETS.custom;
-      if (preset.kind === "opencode") return send(200, { models: await opencodeModels() });
+      // A provider that uses your login can be looked at before it is saved.
+      const s = settings(), asked = PRESETS[url.searchParams.get("provider") ?? ""], other = asked && ownLogin(asked.kind) ? asked : undefined;
+      const preset = other ?? PRESETS[s.provider];
       const cfg = { kind: preset.kind, baseUrl: s.baseUrl || preset.baseUrl, apiKey: s.apiKey || process.env.OV_API_KEY || "", model: "" };
-      return send(200, { models: await listModels(cfg).catch(() => []) });
+      try { return send(200, { models: await listModels(cfg) }); }
+      catch (e) { return send(200, { models: [], error: ownLogin(preset.kind) ? (e as Error).message : undefined }); }
     }
     if (p === "/api/settings" && req.method === "GET") return send(200, publicSettings());
     if (p === "/api/settings" && req.method === "PUT") {
@@ -246,6 +252,7 @@ const server = http.createServer(async (req, res) => {
         setLogging(next.logging !== false);
         if (next.logging) log("log.on");
       }
+      if (next.provider !== cur.provider || next.model !== cur.model || next.thinking !== cur.thinking) warmUp();
       return send(200, publicSettings());
     }
     if (p === "/api/access" && req.method === "POST") { const b = await body(req); return send(200, await cli(b.on ? "start" : "stop")); }
@@ -286,13 +293,18 @@ server.listen(PORT, "127.0.0.1", () => {
   console.log(JSON.stringify(process.env.OV_TOKEN ? { ready: true, port: PORT } : { ready: true, port: PORT, ui: `http://localhost:1420/?token=${TOKEN}&port=${PORT}` }));
 });
 
-// Start the local session without using cloud quota.
-{
+// Get the planner ready without using any of its quota.
+let warmed = "";
+function warmUp(): void {
   const cfg = providerConfig();
-  if (cfg?.kind === "opencode") ocServer.prepare(cfg.model).catch((e) => console.error("planner startup failed:", e.message));
+  // A task that is still running keeps the planner it started with.
+  if (warmed && warmed !== cfg?.kind && ![...orch.runs.values()].some((r) => BUSY.includes(r.state))) { assistants.stop(); ocServer.stop(); }
+  warmed = cfg?.kind ?? "";
+  if (cfg) prepare(cfg, SYSTEM_PROMPT).catch((e) => log("planner.not_ready", { kind: cfg.kind, error: e }, "warn"));
 }
+warmUp();
 
-const shutdown = async () => { log("engine.stop", {}); live.stop(); takeover.stop(); ocServer.stop(); desktop.stop(); process.exit(0); };
+const shutdown = async () => { log("engine.stop", {}); live.stop(); takeover.stop(); ocServer.stop(); assistants.stop(); desktop.stop(); process.exit(0); };
 process.on("uncaughtException", (e) => log("engine.uncaught", { error: e }, "error"));
 process.on("unhandledRejection", (e) => log("engine.unhandled_rejection", { error: e }, "error"));
 process.on("SIGTERM", shutdown); process.on("SIGINT", shutdown);

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type Reac
 import { api, post, tauri } from "./api";
 import Icon, { type IconName } from "./Icon";
 import Lessons from "./Lessons";
+import { tip } from "./shortcuts";
 
 const TABS = [["Planner", "planner"], ["Desktop", "screen"], ["Voice", "mic"], ["Memory", "book"], ["Logs", "file"]] as const satisfies readonly (readonly [string, IconName])[];
 type Tab = typeof TABS[number][0];
@@ -38,7 +39,7 @@ export default function Settings({ onBack }: { onBack: () => void }) {
   };
   return (<>
     <div className="head">
-      <button className="gbtn plain square" aria-label="Back" title="Back" onClick={onBack}><Icon name="chevron" point="left" /></button>
+      <button className="gbtn plain square" aria-label="Back" {...tip("Back")} onClick={onBack}><Icon name="chevron" point="left" /></button>
       <h1>Settings</h1>
       <span className={note?.bad ? "error-text" : "hint"} role="status">{note?.text}</span>
       <button className="gbtn" onClick={() => tauri("quit_app")}>Quit OpenVelocity</button>
@@ -86,25 +87,34 @@ function Field({ id, value, set, type = "text", placeholder }: { id: string; val
     }} />;
 }
 
-interface Provider { id: string; label: string; kind: string; hasBaseUrl: boolean }
+interface Provider { id: string; label: string; ownLogin: boolean; model: string; hasBaseUrl: boolean }
+const THINKING = [["auto", "Automatic"], ["quick", "Quick"], ["balanced", "Balanced"], ["thorough", "Thorough"]];
+const THINKING_HINT: Record<string, string> = {
+  auto: "Quick steps, and more thought after something goes wrong.", quick: "Fastest. Can miss things on hard tasks.",
+  balanced: "Some thought before every step.", thorough: "Most careful. Every step takes longer.",
+};
 
 function Planner({ saved, save }: { saved: any; save: Save }) {
   const [draft, setDraft] = useState<any>(saved);
   const [providers, setProviders] = useState<Provider[]>([]);
-  const [models, setModels] = useState<string[]>([]);
+  const [found, setFound] = useState<{ provider: string; models: string[]; error?: string } | null>(null);
   const [saving, setSaving] = useState(false);
-  const loadModels = () => api("/api/models").then((m) => setModels(m.models ?? [])).catch(() => {});
-  useEffect(() => { loadModels(); api("/api/providers").then(setProviders).catch(() => {}); }, []);
+  const wanted = useRef({}); // only the latest request may fill the list
+  const loadModels = useCallback((provider: string) => {
+    const latest = wanted.current = {};
+    return api(`/api/models?provider=${encodeURIComponent(provider)}`).then((m) => { if (wanted.current === latest) setFound({ provider, models: m.models ?? [], error: m.error }); }).catch(() => {});
+  }, []);
+  useEffect(() => { void loadModels(saved.provider); api("/api/providers").then(setProviders).catch(() => {}); }, [loadModels, saved.provider]);
 
-  const FIELDS = ["provider", "model", "apiKey", "baseUrl"];
+  const FIELDS = ["provider", "model", "apiKey", "baseUrl", "thinking"];
   const changed = FIELDS.some((k) => (draft[k] ?? "") !== (saved[k] ?? ""));
   const now = providers.find((p) => p.id === draft.provider);
-  const ownLogin = now?.kind === "opencode"; // no key or address to enter
+  const ownLogin = now?.ownLogin; // no key or address to enter, and its models can be listed before saving
   const set = (k: string) => (v: string) => setDraft((d: any) => ({ ...d, [k]: v }));
-  const listed = draft.provider === saved.provider ? models : [];
+  const here = found?.provider === draft.provider ? found : null, listed = here?.models ?? [];
   const submit = async () => {
     setSaving(true);
-    if (await save(Object.fromEntries(FIELDS.map((k) => [k, draft[k] ?? ""])))) await loadModels();
+    if (await save(Object.fromEntries(FIELDS.map((k) => [k, draft[k] ?? ""])))) await loadModels(draft.provider);
     setSaving(false);
   };
   useEffect(() => setDraft(saved), [saved]);
@@ -114,18 +124,25 @@ function Planner({ saved, save }: { saved: any; save: Save }) {
     <form onSubmit={(e) => { e.preventDefault(); void submit(); }}>
       <div className="group">
         <Row id="provider" label="Provider" wide>
-          <Select id="provider" value={draft.provider} set={(provider) => setDraft({ ...draft, provider, model: "", apiKey: "", baseUrl: "" })}>
+          <Select id="provider" value={draft.provider} set={(provider) => {
+            const next = providers.find((p) => p.id === provider);
+            setDraft({ ...draft, provider, model: next?.model ?? "", apiKey: "", baseUrl: "" });
+            if (next?.ownLogin || provider === saved.provider) void loadModels(provider);
+          }}>
             {providers.length ? providers.map((p) => <option key={p.id} value={p.id}>{p.label}</option>) : <option value={draft.provider}>{draft.provider}</option>}
           </Select>
         </Row>
-        <Row id="model" label="Model" hint={listed.length || ownLogin ? undefined : "Save your key to load the list."} wide>
+        <Row id="model" label="Model" hint={here?.error ? <span className="error-text">{here.error}</span> : listed.length ? undefined : ownLogin ? (here ? undefined : "Loading the list") : "Save your key to load the list."} wide>
           {listed.length ? (
             <Select id="model" value={draft.model || ""} set={set("model")}>
-              {!draft.model && <option value="">Choose a model</option>}
+              {(ownLogin && !now?.model || !draft.model) && <option value="">{ownLogin ? "Its default model" : "Choose a model"}</option>}
               {draft.model && !listed.includes(draft.model) && <option value={draft.model}>{draft.model}</option>}
               {listed.map((m) => <option key={m} value={m}>{m}</option>)}
             </Select>
-          ) : text("model", "Model id")}
+          ) : text("model", ownLogin ? "Its default model" : "Model id")}
+        </Row>
+        <Row id="thinking" label="Thinking" hint={THINKING_HINT[draft.thinking ?? "auto"]} wide>
+          <Select id="thinking" value={draft.thinking ?? "auto"} set={set("thinking")}>{THINKING.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</Select>
         </Row>
         {!ownLogin && <Row id="apiKey" label="API key" wide>{text("apiKey", "Paste key", "password")}</Row>}
         {!ownLogin && <Row id="baseUrl" label="Address" hint={now?.hasBaseUrl ? "Optional" : undefined} wide>{text("baseUrl", now?.hasBaseUrl ? "Provider default" : "https://example.com/v1", "url")}</Row>}

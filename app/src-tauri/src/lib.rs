@@ -12,6 +12,17 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 
 const BAR: (f64, f64) = (380.0, 60.0);
 
+/// Shortcuts that work in any app, and the event each one sends to the UI. The UI shows them in its
+/// hints (app/src/shortcuts.ts), and native/input.swift does not count them as you taking over.
+const SHORTCUTS: [(Modifiers, Code, &str); 6] = [
+    (Modifiers::ALT, Code::Space, "ov://toggle-panel"),
+    (Modifiers::ALT, Code::KeyD, "ov://draw"),
+    (Modifiers::CONTROL.union(Modifiers::ALT), Code::KeyM, "ov://mic"),
+    (Modifiers::CONTROL.union(Modifiers::ALT), Code::KeyN, "ov://new-task"),
+    (Modifiers::CONTROL.union(Modifiers::ALT), Code::KeyT, "ov://tasks"),
+    (Modifiers::CONTROL.union(Modifiers::ALT), Code::KeyS, "ov://settings"),
+];
+
 /// Which edges of the window stay put when it changes size.
 #[derive(serde::Serialize)]
 struct Anchor { up: bool, right: bool }
@@ -201,6 +212,53 @@ fn harden_window(w: &tauri::WebviewWindow, level: isize) {
 #[cfg(not(target_os = "macos"))]
 fn harden_window(_w: &tauri::WebviewWindow, _level: isize) {}
 
+/// WebKit ignores the mouse while another app is in front, which is most of the time here. Watch it over the
+/// bar ourselves and tell the UI where it is, so hints show up then too.
+#[cfg(target_os = "macos")]
+fn watch_pointer(w: &tauri::WebviewWindow) {
+    use objc2::{class, msg_send, runtime::{AnyObject, ClassBuilder, Sel}, sel, Encode, Encoding};
+    use std::sync::OnceLock;
+    #[repr(C)] #[derive(Clone, Copy)] struct Point(f64, f64);
+    #[repr(C)] #[derive(Clone, Copy)] struct Size(f64, f64);
+    #[repr(C)] #[derive(Clone, Copy)] struct Rect(Point, Size);
+    unsafe impl Encode for Point { const ENCODING: Encoding = Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]); }
+    unsafe impl Encode for Size { const ENCODING: Encoding = Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]); }
+    unsafe impl Encode for Rect { const ENCODING: Encoding = Encoding::Struct("CGRect", &[Point::ENCODING, Size::ENCODING]); }
+    static WINDOW: OnceLock<tauri::WebviewWindow> = OnceLock::new();
+    static SENT: Mutex<Option<Instant>> = Mutex::new(None);
+    extern "C" fn moved(_: &AnyObject, _: Sel, event: *mut AnyObject) {
+        let Ok(mut sent) = SENT.lock() else { return };
+        if sent.is_some_and(|t| t.elapsed() < Duration::from_millis(25)) { return; }
+        *sent = Some(Instant::now());
+        let Some(w) = WINDOW.get() else { return };
+        if w.is_focused().unwrap_or(true) || event.is_null() { return; } // the page sees the mouse by itself
+        let at: Point = unsafe { msg_send![event, locationInWindow] };
+        let (Ok(sf), Ok(size)) = (w.scale_factor(), w.inner_size()) else { return };
+        let _ = w.emit("ov://pointer", [at.0, size.height as f64 / sf - at.1]);
+    }
+    extern "C" fn left(_: &AnyObject, _: Sel, _: *mut AnyObject) {
+        if let Some(w) = WINDOW.get() { let _ = w.emit("ov://pointer", ()); }
+    }
+    let Ok(ns) = w.ns_window() else { return };
+    let ns = ns as *mut AnyObject;
+    if ns.is_null() || WINDOW.set(w.clone()).is_err() { return; }
+    let Some(mut class) = ClassBuilder::new(c"OVPointerWatch", class!(NSObject)) else { return };
+    unsafe {
+        class.add_method(sel!(mouseMoved:), moved as extern "C" fn(_, _, _));
+        class.add_method(sel!(mouseEntered:), moved as extern "C" fn(_, _, _));
+        class.add_method(sel!(mouseExited:), left as extern "C" fn(_, _, _));
+        let owner: *mut AnyObject = msg_send![class.register(), new]; // lives as long as the window
+        let view: *mut AnyObject = msg_send![ns, contentView];
+        let none: *mut AnyObject = std::ptr::null_mut();
+        let area: *mut AnyObject = msg_send![class!(NSTrackingArea), alloc];
+        // mouseEnteredAndExited | mouseMoved | activeAlways | inVisibleRect
+        let area: *mut AnyObject = msg_send![area, initWithRect: Rect(Point(0.0, 0.0), Size(0.0, 0.0)), options: 0x283usize, owner: owner, userInfo: none];
+        let _: () = msg_send![view, addTrackingArea: area];
+    }
+}
+#[cfg(not(target_os = "macos"))]
+fn watch_pointer(_w: &tauri::WebviewWindow) {}
+
 fn build_overlay_windows(app: &tauri::App) -> tauri::Result<()> {
     let (mw, mh, sf) = app.primary_monitor()?.map(|m| (m.size().width as f64, m.size().height as f64, m.scale_factor())).unwrap_or((1440.0, 900.0, 1.0));
     let (lw, lh) = (mw / sf, mh / sf);
@@ -219,6 +277,7 @@ fn build_overlay_windows(app: &tauri::App) -> tauri::Result<()> {
         .position(lw - BAR.0, lh - BAR.1 - 80.0).inner_size(BAR.0, BAR.1)
         .build()?;
     harden_window(&pill, 101);     // above normal floating windows (NSPopUpMenuWindowLevel)
+    watch_pointer(&pill);
     let _ = place(&pill, BAR, true); // bottom right, where it covers the least
     Ok(())
 }
@@ -234,20 +293,20 @@ pub fn run() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, sc, ev| {
                     if ev.state() != ShortcutState::Pressed { return; }
-                    if sc.matches(Modifiers::ALT, Code::Space) {
+                    let Some((_, _, event)) = SHORTCUTS.iter().find(|(mods, key, _)| sc.matches(*mods, *key)) else { return };
+                    // The panel takes the keyboard. Drawing has its own window, and the mic needs none.
+                    if !matches!(*event, "ov://draw" | "ov://mic") {
                         if let Some(p) = app.get_webview_window("pill") { let _ = p.set_focus(); }
-                        let _ = app.emit("ov://toggle-panel", ());
-                    } else if sc.matches(Modifiers::ALT, Code::KeyD) {
-                        let _ = app.emit("ov://draw", ());
                     }
+                    let _ = app.emit(event, ());
                 })
                 .build(),
         )
         .setup(|app| {
             build_overlay_windows(app)?;
             let gs = app.global_shortcut();
-            for sc in [Shortcut::new(Some(Modifiers::ALT), Code::Space), Shortcut::new(Some(Modifiers::ALT), Code::KeyD)] {
-                if let Err(e) = gs.register(sc) { eprintln!("openvelocity: shortcut unavailable: {e}"); }
+            for (mods, key, _) in SHORTCUTS {
+                if let Err(e) = gs.register(Shortcut::new(Some(mods), key)) { eprintln!("openvelocity: shortcut unavailable: {e}"); }
             }
             Ok(())
         })

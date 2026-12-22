@@ -5,16 +5,24 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as ocServer from "./opencode-server.ts";
 import { timed, log } from "./log.ts";
+import * as assistants from "./assistants.ts";
 import { config } from "./config.ts";
 // Provider-independent LLM layer. Two wire formats cover every provider we target:
 // OpenAI-compatible chat completions (any provider that speaks it)
-// and Anthropic Messages.
+// and Anthropic Messages. Assistants you are signed in to on this computer need no key at all.
 export interface ProviderConfig {
-  kind: "openai" | "anthropic" | "opencode";
+  kind: "openai" | "anthropic" | "opencode" | assistants.AssistantKind;
   baseUrl: string;
   apiKey: string;
   model: string;
+  thinking?: Thinking;
 }
+/** How long to think before each step. auto: quickly, and longer when something needs care. */
+export type Thinking = "auto" | "quick" | "balanced" | "thorough";
+export const effortFor = (thinking: Thinking | undefined, careful: boolean): ocServer.Effort =>
+  thinking === "quick" ? "quick" : thinking === "balanced" ? "low" : thinking === "thorough" ? "high" : careful ? "low" : "quick";
+/** Providers that use a login on this computer instead of a key and an address. */
+export const ownLogin = (kind: string): boolean => kind === "opencode" || assistants.isAssistant(kind);
 
 // OpenCode: a warm `opencode serve` (see opencode-server.ts), with the CLI as fallback. Uses the existing opencode login.
 
@@ -32,7 +40,9 @@ export const OPENCODE_DEFAULT_MODEL = PRESETS.opencode?.model ?? "";
 
 /** Models the provider offers (GET {base}/models), so nothing is hardcoded in the app. */
 export async function listModels(cfg: ProviderConfig): Promise<string[]> {
-  if (cfg.kind === "opencode" || !cfg.baseUrl) return [];
+  if (cfg.kind === "opencode") return opencodeModels();
+  if (assistants.isAssistant(cfg.kind)) return assistants.models(cfg.kind);
+  if (!cfg.baseUrl) return [];
   const headers: Record<string, string> = cfg.kind === "anthropic" ? { "x-api-key": cfg.apiKey, "anthropic-version": "2023-06-01" } : { authorization: `Bearer ${cfg.apiKey}` };
   const r = await fetch(cfg.baseUrl.replace(/\/$/, "") + "/models", { headers, signal: AbortSignal.timeout(10000) });
   if (!r.ok) throw new Error(`models ${r.status}`);
@@ -42,12 +52,38 @@ export async function listModels(cfg: ProviderConfig): Promise<string[]> {
 
 /** Must not read as "you can't act": the app performs whatever the JSON asks for. */
 const JSON_ONLY = "Reply with the JSON object only, as plain text. The app reads it and carries it out.";
+const jsonOnly = (system: string) => `${system}\n\n${JSON_ONLY}`;
+
+const EFFORT: Record<ocServer.Effort, string> = { quick: "low", low: "medium", high: "high" };
+const refused = new Set<string>(); // "address|model|setting": optional settings this model does not take
+/** Optional settings make most models faster or tidier, but not every model takes them. Leave out what it refuses. */
+async function postJson(cfg: ProviderConfig, path: string, headers: Record<string, string>, body: Record<string, unknown>, optional: Record<string, unknown>, signal?: AbortSignal): Promise<any> {
+  for (;;) {
+    const key = (name: string) => `${cfg.baseUrl}|${cfg.model}|${name}`;
+    const extra = Object.fromEntries(Object.entries(optional).filter(([name]) => !refused.has(key(name))));
+    const r = await fetch(cfg.baseUrl.replace(/\/$/, "") + path, { method: "POST", signal, headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ ...body, ...extra }) });
+    const j: any = await r.json().catch(() => ({}));
+    if (r.ok) return j;
+    const said = JSON.stringify(j);
+    const no = r.status === 400 || r.status === 422 ? Object.keys(extra).find((name) => said.includes(name) || (name === "output_config" && /effort/i.test(said))) : undefined;
+    if (!no) throw new Error(`${cfg.kind === "anthropic" ? "anthropic" : "provider"} ${r.status}: ${said.slice(0, 300)}`);
+    log("model.setting_refused", { model: cfg.model, setting: no }, "warn");
+    refused.add(key(no));
+  }
+}
 
 export interface ChatResult { text: string; ms: number; inputTokens?: number; outputTokens?: number }
 
 /** Can this model take a screenshot with the prompt? OpenCode reports it per model. */
 export const supportsImages = async (cfg: ProviderConfig): Promise<boolean> =>
-  cfg.kind !== "opencode" || ocServer.acceptsImages(cfg.model || OPENCODE_DEFAULT_MODEL);
+  assistants.isAssistant(cfg.kind) ? assistants.takesImages(cfg.kind, cfg.model)
+    : cfg.kind !== "opencode" || ocServer.acceptsImages(cfg.model || OPENCODE_DEFAULT_MODEL);
+
+/** Get the planner ready without asking it anything. */
+export async function prepare(cfg: ProviderConfig, system: string): Promise<void> {
+  if (cfg.kind === "opencode") await ocServer.prepare(cfg.model);
+  else if (assistants.isAssistant(cfg.kind)) await assistants.prepare(cfg.kind, cfg.model, jsonOnly(system), effortFor(cfg.thinking, false));
+}
 
 export function chat(cfg: ProviderConfig, system: string, user: string, signal?: AbortSignal, imagePng?: string, effort: ocServer.Effort = "low", onSlow?: () => void): Promise<ChatResult> {
   const timeout = AbortSignal.timeout(90000);
@@ -90,32 +126,24 @@ async function chatRaw(cfg: ProviderConfig, system: string, user: string, signal
     }
     return opencodeChat(cfg.model, system, user, signal, t0, imagePng);
   }
+  if (assistants.isAssistant(cfg.kind)) {
+    const r = await assistants.ask(cfg.kind, { model: cfg.model, system: jsonOnly(system), user, effort, imagePng, signal });
+    return { ...r, ms: performance.now() - t0 };
+  }
   if (cfg.kind === "anthropic") {
-    const r = await fetch(cfg.baseUrl.replace(/\/$/, "") + "/messages", {
-      method: "POST", signal,
-      headers: { "content-type": "application/json", "x-api-key": cfg.apiKey, "anthropic-version": "2023-06-01" },
-      body: JSON.stringify({ model: cfg.model, max_tokens: 4096, system, messages: [{ role: "user", content: imagePng
+    const j = await postJson(cfg, "/messages", { "x-api-key": cfg.apiKey, "anthropic-version": "2023-06-01" },
+      { model: cfg.model, max_tokens: 16000, system, messages: [{ role: "user", content: imagePng // thinking counts towards max_tokens
         ? [{ type: "image", source: { type: "base64", media_type: ocServer.imageType(imagePng), data: imagePng } }, { type: "text", text: user }]
-        : user }] }),
-    });
-    const j: any = await r.json();
-    if (!r.ok) throw new Error(`anthropic ${r.status}: ${JSON.stringify(j).slice(0, 300)}`);
+        : user }] }, { output_config: { effort: EFFORT[effort] } }, signal);
     const text = (j.content ?? []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("");
     return { text, ms: performance.now() - t0, inputTokens: j.usage?.input_tokens, outputTokens: j.usage?.output_tokens };
   }
-  const r = await fetch(cfg.baseUrl.replace(/\/$/, "") + "/chat/completions", {
-    method: "POST", signal,
-    headers: { "content-type": "application/json", authorization: `Bearer ${cfg.apiKey}` },
-    body: JSON.stringify({
-      model: cfg.model, temperature: 0,
-      messages: [{ role: "system", content: system }, { role: "user", content: imagePng
-        ? [{ type: "text", text: user }, { type: "image_url", image_url: { url: `data:${ocServer.imageType(imagePng)};base64,${imagePng}` } }]
-        : user }],
-      response_format: { type: "json_object" },
-    }),
-  });
-  const j: any = await r.json();
-  if (!r.ok) throw new Error(`provider ${r.status}: ${JSON.stringify(j).slice(0, 300)}`);
+  const j = await postJson(cfg, "/chat/completions", { authorization: `Bearer ${cfg.apiKey}` }, {
+    model: cfg.model,
+    messages: [{ role: "system", content: system }, { role: "user", content: imagePng
+      ? [{ type: "text", text: user }, { type: "image_url", image_url: { url: `data:${ocServer.imageType(imagePng)};base64,${imagePng}` } }]
+      : user }],
+  }, { temperature: 0, reasoning_effort: EFFORT[effort], response_format: { type: "json_object" } }, signal);
   return { text: j.choices?.[0]?.message?.content ?? "", ms: performance.now() - t0, inputTokens: j.usage?.prompt_tokens, outputTokens: j.usage?.completion_tokens };
 }
 
@@ -197,7 +225,6 @@ function opencodeChat(model: string, system: string, user: string, signal: Abort
   }).finally(() => { if (dir) fs.rmSync(dir, { recursive: true, force: true }); });
 }
 
-/** Free models the local OpenCode login can use. */
 /** Every model the user's opencode can use (as `opencode models` lists them). */
 export function opencodeModels(): Promise<string[]> {
   return new Promise((resolve) => {

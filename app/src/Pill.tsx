@@ -1,18 +1,22 @@
-// The small always-on-top bar (Option+Space) that expands into the panel, out of the corner it sits in.
+// The small always-on-top bar. Click its text to type a request right there; the arrow (Option+Space)
+// expands it into the panel, out of the corner it sits in.
 // It folds up whenever a task starts working, so it never covers what is being done. Two levels:
 // All tasks, and one task (or a new one) inside it. Back always goes up a level. Settings sit beside
 // both, behind the gear in the bar.
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { api, onTauriEvent, post, share, startDrag, stream, tauri, until, type LiveState, type Run, type Session } from "./api";
 import { doing } from "./ChainOfThought";
+import Hints from "./Hints";
 import Icon, { Grip, Logo } from "./Icon";
 import Settings from "./Settings";
+import { KEYS, tip } from "./shortcuts";
 import { BUSY, Thread } from "./Thread";
 import "./panel.css";
 
 type View = "task" | "tasks" | "settings";
 const REPLY_SHOWN_MS = 5 * 60_000;
 const WIDTH = { bar: 380, panel: 480 };
+const CLOSE_MS = 180; // as long as the panel takes to fade (panel.css)
 interface Anchor { up: boolean; right: boolean }
 
 // The window grows with the panel, so the limit comes from the screen, not from the window.
@@ -23,6 +27,9 @@ export default function Pill() {
   const [live, setLive] = useState<LiveState | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
+  const [shown, setShown] = useState(false); // the panel is in the page: open, or still fading away
+  const [roomy, setRoomy] = useState(false); // the window is large enough for it, so it can come in
+  const [typing, setTyping] = useState(false); // in the bar itself
   const [view, setView] = useState<View>("task");
   const [err, setErr] = useState("");
   const [switching, setSwitching] = useState(false);
@@ -43,7 +50,6 @@ export default function Pill() {
     else if (m.type === "live") setLive((p) => share(p, m.live));
     else if (m.type === "make-way") return tauri("make_way", { area: m.area });
   }, () => { void tauri("make_way", { area: null }); })), [keep]); // never stay untouchable if the engine is gone
-  useEffect(() => until(onTauriEvent("ov://toggle-panel", () => { setView("task"); setOpen((o) => !o); })), []);
   useEffect(() => {
     if (!open) return;
     const esc = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) setOpen(false); };
@@ -51,9 +57,17 @@ export default function Pill() {
     return () => window.removeEventListener("keydown", esc);
   }, [open]);
 
+  // Resizing a window cannot be animated smoothly, so it never happens while something moves: the window
+  // grows first and the panel then comes in, and it shrinks once the panel is gone.
+  useEffect(() => {
+    if (open) { setShown(true); setTyping(false); return; }
+    const t = setTimeout(() => { setShown(false); setRoomy(false); }, CLOSE_MS);
+    return () => clearTimeout(t);
+  }, [open]);
+
   // Size the window to the content, once per frame and only when it really changed. The bar stays at the
   // edge of the screen it is nearest to, and the panel opens away from it.
-  const width = open ? WIDTH.panel : WIDTH.bar;
+  const width = shown ? WIDTH.panel : WIDTH.bar;
   useEffect(() => {
     const el = root.current; if (!el) return;
     let frame = 0, sent = 0, moved: ReturnType<typeof setTimeout> | undefined;
@@ -65,11 +79,13 @@ export default function Pill() {
       const to = await tauri<Anchor>("fit_pill", { w: width, h });
       if (to) setAnchor((p) => share(p, to));
     };
+    let gone = false;
+    void fit().finally(() => { if (!gone && width === WIDTH.panel) setRoomy(true); });
     const ro = new ResizeObserver(() => { frame ||= requestAnimationFrame(() => void fit()); });
     ro.observe(el);
     // Dragged somewhere else: the nearest edge may be another one now.
     const off = until(onTauriEvent("tauri://move", () => { clearTimeout(moved); moved = setTimeout(() => void fit(true), 250); }));
-    return () => { ro.disconnect(); cancelAnimationFrame(frame); clearTimeout(moved); off(); };
+    return () => { gone = true; ro.disconnect(); cancelAnimationFrame(frame); clearTimeout(moved); off(); };
   }, [width]);
 
   // Out of the way as soon as work starts, and back when a plan needs your approval.
@@ -77,41 +93,73 @@ export default function Pill() {
   useEffect(() => { if (working) setOpen(false); }, [working]);
   useEffect(() => { if (approving) { setView("task"); setOpen(true); } }, [approving]);
 
-  const openSession = useCallback(async (id: string | null) => {
+  const openSession = useCallback(async (id: string | null, show = true) => {
     setSwitching(true); setErr("");
     try {
       const run = await post<Run | null>("/api/selection", { id });
       if (run) keep(run);
       setSelected(id);
     } catch (e: any) { setErr(e.message); }
-    setView("task"); setOpen(true); setSwitching(false);
+    if (show) { setView("task"); setOpen(true); }
+    setSwitching(false);
   }, [keep]);
 
-  const send = useCallback(async (text: string, review: boolean) => {
+  const send = useCallback(async (text: string, review: boolean, to = selected) => {
     setErr(""); setSwitching(true);
     try {
       // While it works, this redirects the running task; otherwise it continues the task.
-      const run = await post<Run>(selected ? `/api/runs/${selected}/continue` : "/api/run", { text, review });
+      const run = await post<Run>(to ? `/api/runs/${to}/continue` : "/api/run", { text, review });
       keep(run); setSelected(run.id);
       return true;
     } catch (e: any) { setErr(e.message); return false; }
     finally { setSwitching(false); }
   }, [selected, keep]);
 
-  const newTask = <button className="gbtn" disabled={switching} onClick={() => openSession(null)}><Icon name="plus" />New task</button>;
+  const newTask = <button className="gbtn" disabled={switching} {...tip("New task", KEYS.newTask)} onClick={() => openSession(null)}><Icon name="plus" />New task</button>;
   const back = useCallback(() => setView(before.current), []);
   const toggleSettings = () => {
     if (open && view === "settings") { back(); return; }
     before.current = open ? view : "task";
     setView("settings"); setOpen(true);
   };
+  const toggle = () => { if (!open) setView("task"); setOpen(!open); };
+
+  // The bar's text: type there. With the task open, its own box is the place.
+  const type = () => {
+    const box = root.current?.querySelector<HTMLElement>(".composer textarea");
+    if (open && box) box.focus();
+    else if (open) { setView("task"); } // its box takes the keyboard when it appears
+    else { setErr(""); setTyping(true); }
+  };
+  // A task that is working or waiting for you gets what you type. Otherwise it is a new one.
+  const inUse = active ?? (session?.state === "asking" ? session : undefined);
+  const enter = async (text: string) => {
+    const sent = await send(text, dryRun, inUse?.id ?? null);
+    setTyping(false);
+    return sent;
+  };
+
+  const keys = useRef<Record<string, () => void>>({});
+  keys.current = {
+    "toggle-panel": toggle,
+    mic: () => { void post("/api/live", { on: !live?.on }); },
+    "new-task": () => { void openSession(null, open).then(() => { if (!open) setTyping(true); }); },
+    tasks: () => { if (open && view === "tasks") setOpen(false); else { setView("tasks"); setOpen(true); } },
+    settings: toggleSettings,
+  };
+  useEffect(() => {
+    const off = Object.keys(keys.current).map((name) => until(onTauriEvent(`ov://${name}`, () => keys.current[name]())));
+    return () => off.forEach((f) => f());
+  }, []);
 
   return (
-    <div className="pill-win" ref={root} data-up={anchor.up || undefined} data-right={anchor.right || undefined} style={{ width }}>
-      <Bar live={live} session={session} active={active} open={open} up={anchor.up} settings={open && view === "settings"} toggleSettings={toggleSettings}
-        toggle={() => { setView("task"); setOpen(!open); }} />
-      {open && (
-        <main className="panel" data-view={view}>
+    <div className="pill-win" ref={root} data-up={anchor.up || undefined} data-right={anchor.right || undefined} data-open={(open && roomy) || undefined}
+      style={{ width, "--bar": `${WIDTH.bar - 16}px`, "--panel": `${WIDTH.panel - 16}px` } as CSSProperties}>
+      <Bar live={live} session={session} active={active} open={open} up={anchor.up} settings={open && view === "settings"} toggleSettings={toggleSettings} toggle={toggle}
+        typing={typing} setTyping={setTyping} type={type} enter={enter} waits={Boolean(inUse)} err={open ? "" : err} />
+      <Hints />
+      {shown && (
+        <main className="panel" data-view={view} inert={!open}>
           {view === "settings" ? <Settings onBack={back} />
             : view === "tasks" ? (<>
               <div className="head">
@@ -120,7 +168,7 @@ export default function Pill() {
               <TaskList onOpen={openSession} current={selected} />
             </>) : (<>
               <div className="head">
-                <button className="gbtn plain square" aria-label="All tasks" title="All tasks" onClick={() => setView("tasks")}><Icon name="chevron" point="left" /></button>
+                <button className="gbtn plain square" aria-label="All tasks" {...tip("All tasks", KEYS.tasks)} onClick={() => setView("tasks")}><Icon name="chevron" point="left" /></button>
                 <h1 title={session?.request}>{session?.request ?? "New task"}</h1>
                 {session && newTask}
               </div>
@@ -154,13 +202,37 @@ function useRecentReply(session?: Run) {
   return reply && reply.t !== gone ? reply : undefined;
 }
 
-function Bar({ live, session, active, open, up, settings, toggle, toggleSettings }: { live: LiveState | null; session?: Run; active?: Run; open: boolean; up: boolean; settings: boolean; toggle: () => void; toggleSettings: () => void }) {
+/** One line to type in, where the bar's text was. What you typed stays there if you look away or sending fails. */
+function Entry({ draft, setDraft, waits, enter, close }: { draft: string; setDraft: (t: string) => void; waits: boolean; enter: (text: string) => Promise<boolean>; close: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    const text = draft.trim();
+    if (!text || busy) return;
+    setBusy(true);
+    if (await enter(text)) setDraft("");
+  };
+  return (
+    <form className="bar-entry" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+      <input autoFocus aria-label={waits ? "Tell the task" : "New request"} placeholder={waits ? "Tell it what to change" : "What should I do?"} value={draft} readOnly={busy} autoComplete="off"
+        onChange={(e) => setDraft(e.target.value)} onBlur={() => { if (!draft.trim()) close(); }}
+        onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); close(); } }} />
+      {draft.trim() && <button className="gbtn solid" disabled={busy}>{waits ? "Send" : "Run"}</button>}
+    </form>
+  );
+}
+
+interface BarProps {
+  live: LiveState | null; session?: Run; active?: Run; open: boolean; up: boolean; settings: boolean; toggle: () => void; toggleSettings: () => void;
+  typing: boolean; setTyping: (on: boolean) => void; type: () => void; enter: (text: string) => Promise<boolean>; waits: boolean; err: string;
+}
+function Bar({ live, session, active, open, up, settings, toggle, toggleSettings, typing, setTyping, type, enter, waits, err }: BarProps) {
+  const [draft, setDraft] = useState("");
   const reply = useRecentReply(session);
   const step = active?.steps.find((s) => s.state === "running" || s.state === "blocked") ?? active?.steps.findLast((s) => s.state === "done");
   const heard = live?.on && live.partial && live.partial !== "..." ? live.partial : "";
   const waiting = active?.state === "review" || active?.state === "paused";
   let mark = <Logo />, text = "Ask OpenVelocity", tone = "dim";
-  if (live?.error) { mark = <span className="mark bad"><Icon name="alert" /></span>; text = live.error; tone = "bad"; }
+  if (err || live?.error) { mark = <span className="mark bad"><Icon name="alert" /></span>; text = err || live!.error; tone = "bad"; }
   else if (heard) { text = active ? `Hearing: "${heard}"` : heard; tone = ""; }
   else if (active) {
     text = active.state === "paused" ? "Paused, you have control" : active.state === "review" ? "Check the next steps" : active.state === "planning" ? doing(active.now) : step?.label ?? "Working";
@@ -172,7 +244,7 @@ function Bar({ live, session, active, open, up, settings, toggle, toggleSettings
     mark = <span className={`mark ${kind}`}><Icon name={kind === "good" ? "check" : "alert"} /></span>;
     text = reply.text || reply.card?.title || "Done"; tone = "";
   }
-  if (active && !live?.error) mark = <span className={waiting ? "mark wait" : "mark"}><span className="live-dot" /></span>;
+  if (active && !live?.error && !err) mark = <span className={waiting ? "mark wait" : "mark"}><span className="live-dot" /></span>;
 
   // Stop means stop everything: the task and the always-on mic.
   const stop = () => {
@@ -185,16 +257,17 @@ function Bar({ live, session, active, open, up, settings, toggle, toggleSettings
     <div className="pill-bar">
       <Grip onMouseDown={startDrag} />
       {mark}
-      <button className={`bar-text ${tone}`} aria-expanded={open} title={active || session ? text : "Open (Option+Space)"} onClick={toggle}><span>{text}</span></button>
+      {typing ? <Entry draft={draft} setDraft={setDraft} waits={waits} enter={enter} close={() => setTyping(false)} />
+        : <button className={`bar-text ${tone}`} aria-description="Type a request" onClick={type}><span>{text}</span></button>}
       {active && open && <Elapsed since={active.startedAt} />}
       {active?.state === "paused" && <button className="gbtn solid" onClick={() => post(`/api/runs/${active.id}/resume`)}>Resume</button>}
-      {active && <button className="gbtn" title="Stop (or press Esc twice)" onClick={stop}>Stop</button>}
+      {active && <button className="gbtn" {...tip("Stop", KEYS.stop)} onClick={stop}>Stop</button>}
       <button className={`gbtn square${talking ? " rec" : ""}`} aria-pressed={talking} aria-label="Listen to me"
-        title={talking ? 'Listening. Say "stop" to stop a task. Click to turn the mic off.' : "Keep the mic on. Every sentence is a request."}
+        {...tip(talking ? (active ? "Mute. While it is on, talk to steer" : "Mute the mic") : active ? "Talk to steer this task" : "Talk to start or steer a task", KEYS.mic)}
         onClick={() => post("/api/live", { on: !talking })}><Icon name="mic" />{talking && live?.ready && <span className="mic-pulse" />}</button>
-      {open && !active && <button className="gbtn square" aria-label="Draw on screen" title="Draw on screen (Option+D)" onClick={draw}><Icon name="pen" /></button>}
-      {open && <button className="gbtn square" aria-pressed={settings} aria-label="Settings" title={settings ? "Close settings" : "Settings"} onClick={toggleSettings}><Icon name="settings" size={20} /></button>}
-      <button className="gbtn square" aria-label={open ? "Collapse" : "Expand"} aria-expanded={open} onClick={toggle}><Icon name="chevron" point={open === up ? "down" : "up"} /></button>
+      {open && !active && <button className="gbtn square" aria-label="Draw on screen" {...tip("Draw on screen", KEYS.draw)} onClick={draw}><Icon name="pen" /></button>}
+      {open && <button className="gbtn square" aria-pressed={settings} aria-label="Settings" {...tip(settings ? "Close settings" : "Settings", KEYS.settings)} onClick={toggleSettings}><Icon name="settings" size={20} /></button>}
+      <button className="gbtn square" aria-label={open ? "Collapse" : "Expand"} aria-expanded={open} {...tip(open ? "Close" : "Open", KEYS.panel)} onClick={toggle}><Icon name="chevron" point={open === up ? "down" : "up"} /></button>
     </div>
   );
 }

@@ -52,7 +52,8 @@ func watch(own: pid_t) -> Never {
           if now - s.esc < 0.6 { s.esc = 0; print("stop"); return pass }
           s.esc = now
         }
-        let shortcut = event.flags.contains(.maskAlternate) && (code == 49 || code == 2) // OpenVelocity's own shortcuts
+        let shortcut = event.flags.contains(.maskAlternate) // OpenVelocity's own shortcuts, as listed in app/src-tauri/src/lib.rs
+          && (event.flags.contains(.maskControl) ? [46, 45, 17, 1] : [49, 2]).contains(code)
         if !shortcut, s.own == 0 || NSWorkspace.shared.frontmostApplication?.processIdentifier != s.own { say("key") }
       default: break
       }
