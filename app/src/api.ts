@@ -63,6 +63,11 @@ export async function api<T = any>(path: string, init: { method?: string; body?:
   if (!r.ok) throw new Error(j.error ?? r.statusText);
   return j as T;
 }
+/** What was loaded last, so that a view that opens again shows it at once instead of flashing "Loading". */
+const seen = new Map<string, unknown>();
+export const known = <T>(path: string): T | undefined => seen.get(path) as T | undefined;
+export function remember<T>(path: string, value: T): T { seen.set(path, value); return value; }
+export const load = async <T = any>(path: string): Promise<T> => remember(path, await api<T>(path));
 export const post = <T = any>(path: string, body?: unknown) => api<T>(path, { method: "POST", body });
 
 /** Live updates, limited to the message types this window uses. Reconnects by itself. */

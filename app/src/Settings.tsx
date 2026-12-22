@@ -1,7 +1,7 @@
 // Settings, shown inside the panel. Switches save at once and text fields when you leave them.
 // The planner has its own Save button, because half a change there would break the next request.
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { api, post, tauri } from "./api";
+import { api, known, load, post, remember, tauri } from "./api";
 import Icon, { type IconName } from "./Icon";
 import Lessons from "./Lessons";
 import { tip } from "./shortcuts";
@@ -12,7 +12,7 @@ let lastTab: Tab = "Planner"; // reopen where you left off
 
 export default function Settings({ onBack }: { onBack: () => void }) {
   const [tab, setTab] = useState<Tab>(lastTab);
-  const [s, setS] = useState<any>(null);
+  const [s, setS] = useState<any>(() => known("/api/settings") ?? null);
   const [note, setNote] = useState<{ text: string; bad?: boolean } | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const say = useCallback((text: string, bad = false) => {
@@ -20,12 +20,12 @@ export default function Settings({ onBack }: { onBack: () => void }) {
     setNote({ text, bad });
     if (!bad) timer.current = setTimeout(() => setNote(null), 1500);
   }, []);
-  useEffect(() => { api("/api/settings").then(setS, (e) => say(e.message, true)); return () => clearTimeout(timer.current); }, [say]);
+  useEffect(() => { load("/api/settings").then(setS, (e) => say(e.message, true)); return () => clearTimeout(timer.current); }, [say]);
 
   const save = useCallback(async (patch: Record<string, unknown>) => {
     let before: any;
     setS((cur: any) => { before = cur; return { ...cur, ...patch }; }); // show it at once
-    try { setS(await api("/api/settings", { method: "PUT", body: patch })); say("Saved"); return true; }
+    try { setS(remember("/api/settings", await api("/api/settings", { method: "PUT", body: patch }))); say("Saved"); return true; }
     catch (e: any) { setS(before); say(`Not saved. ${e.message}`, true); return false; }
   }, [say]);
 
@@ -50,7 +50,7 @@ export default function Settings({ onBack }: { onBack: () => void }) {
           <Icon name={icon} size={20} />{t}
         </button>))}
     </div>
-    <div className="settings" id="settings-body" role="tabpanel" aria-labelledby={`tab-${tab}`}>
+    <div className="settings" key={tab} id="settings-body" role="tabpanel" aria-labelledby={`tab-${tab}`}>
       {tab === "Memory" ? <Lessons /> : !s ? <span className="hint">Loading</span>
         : tab === "Planner" ? <Planner saved={s} save={save} /> : tab === "Desktop" ? <Desktop s={s} save={save} say={say} />
         : tab === "Voice" ? <Voice s={s} save={save} /> : <Logs s={s} save={save} />}
@@ -87,6 +87,7 @@ function Field({ id, value, set, type = "text", placeholder }: { id: string; val
     }} />;
 }
 
+const modelsOf = (provider: string) => `/api/models?provider=${encodeURIComponent(provider)}`;
 interface Provider { id: string; label: string; ownLogin: boolean; model: string; hasBaseUrl: boolean }
 const THINKING = [["auto", "Automatic"], ["quick", "Quick"], ["balanced", "Balanced"], ["thorough", "Thorough"]];
 const THINKING_HINT: Record<string, string> = {
@@ -96,15 +97,18 @@ const THINKING_HINT: Record<string, string> = {
 
 function Planner({ saved, save }: { saved: any; save: Save }) {
   const [draft, setDraft] = useState<any>(saved);
-  const [providers, setProviders] = useState<Provider[]>([]);
-  const [found, setFound] = useState<{ provider: string; models: string[]; error?: string } | null>(null);
+  const [providers, setProviders] = useState<Provider[]>(() => known("/api/providers") ?? []);
+  const [found, setFound] = useState<{ provider: string; models: string[]; error?: string } | null>(() => {
+    const m = known<{ models?: string[]; error?: string }>(modelsOf(saved.provider));
+    return m ? { provider: saved.provider, models: m.models ?? [], error: m.error } : null;
+  });
   const [saving, setSaving] = useState(false);
   const wanted = useRef({}); // only the latest request may fill the list
   const loadModels = useCallback((provider: string) => {
     const latest = wanted.current = {};
-    return api(`/api/models?provider=${encodeURIComponent(provider)}`).then((m) => { if (wanted.current === latest) setFound({ provider, models: m.models ?? [], error: m.error }); }).catch(() => {});
+    return load(modelsOf(provider)).then((m) => { if (wanted.current === latest) setFound({ provider, models: m.models ?? [], error: m.error }); }).catch(() => {});
   }, []);
-  useEffect(() => { void loadModels(saved.provider); api("/api/providers").then(setProviders).catch(() => {}); }, [loadModels, saved.provider]);
+  useEffect(() => { void loadModels(saved.provider); load("/api/providers").then(setProviders).catch(() => {}); }, [loadModels, saved.provider]);
 
   const FIELDS = ["provider", "model", "apiKey", "baseUrl", "thinking"];
   const changed = FIELDS.some((k) => (draft[k] ?? "") !== (saved[k] ?? ""));
@@ -132,8 +136,8 @@ function Planner({ saved, save }: { saved: any; save: Save }) {
             {providers.length ? providers.map((p) => <option key={p.id} value={p.id}>{p.label}</option>) : <option value={draft.provider}>{draft.provider}</option>}
           </Select>
         </Row>
-        <Row id="model" label="Model" hint={here?.error ? <span className="error-text">{here.error}</span> : listed.length ? undefined : ownLogin ? (here ? undefined : "Loading the list") : "Save your key to load the list."} wide>
-          {listed.length ? (
+        <Row id="model" label="Model" hint={here?.error ? <span className="error-text">{here.error}</span> : listed.length || !here || ownLogin || !now ? undefined : "Save your key to load the list."} wide>
+          {listed.length || !here ? (
             <Select id="model" value={draft.model || ""} set={set("model")}>
               {(ownLogin && !now?.model || !draft.model) && <option value="">{ownLogin ? "Its default model" : "Choose a model"}</option>}
               {draft.model && !listed.includes(draft.model) && <option value={draft.model}>{draft.model}</option>}
@@ -144,8 +148,8 @@ function Planner({ saved, save }: { saved: any; save: Save }) {
         <Row id="thinking" label="Thinking" hint={THINKING_HINT[draft.thinking ?? "auto"]} wide>
           <Select id="thinking" value={draft.thinking ?? "auto"} set={set("thinking")}>{THINKING.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</Select>
         </Row>
-        {!ownLogin && <Row id="apiKey" label="API key" wide>{text("apiKey", "Paste key", "password")}</Row>}
-        {!ownLogin && <Row id="baseUrl" label="Address" hint={now?.hasBaseUrl ? "Optional" : undefined} wide>{text("baseUrl", now?.hasBaseUrl ? "Provider default" : "https://example.com/v1", "url")}</Row>}
+        {now && !ownLogin && <Row id="apiKey" label="API key" wide>{text("apiKey", "Paste key", "password")}</Row>}
+        {now && !ownLogin && <Row id="baseUrl" label="Address" hint={now?.hasBaseUrl ? "Optional" : undefined} wide>{text("baseUrl", now?.hasBaseUrl ? "Provider default" : "https://example.com/v1", "url")}</Row>}
       </div>
       <div className="actions">
         {changed && <button type="button" className="gbtn" onClick={() => setDraft(saved)}>Discard</button>}
@@ -156,9 +160,9 @@ function Planner({ saved, save }: { saved: any; save: Save }) {
 }
 
 function Desktop({ s, save, say }: { s: any; save: Save; say: (text: string, bad?: boolean) => void }) {
-  const [access, setAccess] = useState<any>(null);
+  const [access, setAccess] = useState<any>(() => known<any>("/api/status")?.access ?? null);
   const [busy, setBusy] = useState(false);
-  const refresh = () => api("/api/status").then((r) => setAccess(r.access ?? {})).catch((e) => say(e.message, true));
+  const refresh = () => load("/api/status").then((r) => setAccess(r.access ?? {})).catch((e) => say(e.message, true));
   useEffect(() => { void refresh(); }, []);
   const toggle = async () => {
     setBusy(true);
@@ -228,9 +232,9 @@ function Voice({ s, save }: { s: any; save: Save }) {
 
 /** Timings, counts and errors, never keys. The file can be opened even while logging is off. */
 function Logs({ s, save }: { s: any; save: Save }) {
-  const [info, setInfo] = useState<{ dir: string; file: string } | null>(null);
+  const [info, setInfo] = useState<{ dir: string; file: string } | null>(() => known("/api/logs") ?? null);
   const [msg, setMsg] = useState("");
-  useEffect(() => { api("/api/logs").then(setInfo).catch(() => {}); }, []);
+  useEffect(() => { load("/api/logs").then(setInfo).catch(() => {}); }, []);
   const reveal = async () => {
     const { revealItemInDir } = await import("@tauri-apps/plugin-opener");
     try { await revealItemInDir(info!.file); }

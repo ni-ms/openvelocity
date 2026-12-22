@@ -38,9 +38,27 @@ fn resized(f: [f64; 4], screen: [f64; 4], w: f64, h: f64) -> ([f64; 4], Anchor) 
     ([inside(x, screen[0], screen[2], w), inside(y, screen[1], screen[3], h), w, h], Anchor { up, right })
 }
 
+/// The size of the page in the panel window: as high as the panel can get and twice as wide, so that it can
+/// draw the bar for the left and the right side of the screen next to each other (app/src/Pill.tsx).
+const PAGE: (f64, f64) = (960.0, 860.0);
+
+/// The web view inside a window's content view.
+#[cfg(target_os = "macos")]
+unsafe fn page_view(view: *mut objc2::runtime::AnyObject) -> *mut objc2::runtime::AnyObject {
+    use objc2::{class, msg_send, runtime::{AnyObject, Bool}};
+    if view.is_null() { return view; }
+    unsafe {
+        let is: Bool = msg_send![view, isKindOfClass: class!(WKWebView)];
+        if is.as_bool() { return view; }
+        let subviews: *mut AnyObject = msg_send![view, subviews];
+        let count: usize = msg_send![subviews, count];
+        (0..count).map(|i| page_view(msg_send![subviews, objectAtIndex: i])).find(|v| !v.is_null()).unwrap_or(std::ptr::null_mut())
+    }
+}
+
 /// Size and position change in one step on macOS, so the bar does not jump when the panel opens upward.
 #[cfg(target_os = "macos")]
-fn place(w: &tauri::WebviewWindow, size: (f64, f64), corner: bool) -> Option<Anchor> {
+fn place(w: &tauri::WebviewWindow, size: (f64, f64), corner: bool, look: bool) -> Option<Anchor> {
     use objc2::{class, msg_send, runtime::AnyObject, Encode, Encoding};
     #[repr(C)] #[derive(Clone, Copy)] struct Pair(f64, f64);
     #[repr(C)] #[derive(Clone, Copy)] struct Point(Pair);
@@ -64,13 +82,31 @@ fn place(w: &tauri::WebviewWindow, size: (f64, f64), corner: bool) -> Option<Anc
         let s = flip(visible);
         let from = if corner { [s[0] + s[2] - size.0, s[1] + s[3] - size.1, size.0, size.1] } else { flip(now) };
         let (f, anchor) = resized(from, s, size.0, size.1);
+        if look { return Some(anchor); }
         let to = Rect(Point(Pair(f[0], height - f[1] - f[3])), Size(Pair(f[2], f[3])));
+        // The page never changes size. It stays pinned to the corner the window grows out of, and the window
+        // only shows more or less of it. If the page were resized too, it would be drawn a frame late and
+        // everything in it would jump.
+        let content: *mut AnyObject = msg_send![ns, contentView];
+        let page = page_view(content);
+        if !page.is_null() {
+            // Which margins give way (AppKit counts from the bottom): left 1, right 4, below 8, above 32.
+            let mask: usize = (if anchor.right { 1 } else { 4 }) | (if anchor.up { 32 } else { 8 });
+            let pinned: usize = msg_send![page, autoresizingMask];
+            let _: () = msg_send![page, setAutoresizingMask: mask];
+            let _: () = msg_send![ns, setFrame: to, display: pinned == mask];
+            if pinned != mask {
+                let at = Point(Pair(if anchor.right { f[2] - PAGE.0 } else { 0.0 }, if anchor.up { 0.0 } else { f[3] - PAGE.1 }));
+                let _: () = msg_send![page, setFrame: Rect(at, Size(Pair(PAGE.0, PAGE.1)))];
+            }
+            return Some(anchor);
+        }
         let _: () = msg_send![ns, setFrame: to, display: true];
         Some(anchor)
     }
 }
 #[cfg(not(target_os = "macos"))]
-fn place(w: &tauri::WebviewWindow, size: (f64, f64), corner: bool) -> Option<Anchor> {
+fn place(w: &tauri::WebviewWindow, size: (f64, f64), corner: bool, look: bool) -> Option<Anchor> {
     let m = w.current_monitor().ok()??;
     let sf = m.scale_factor();
     let (p, z) = (m.position().to_logical::<f64>(sf), m.size().to_logical::<f64>(sf));
@@ -78,6 +114,7 @@ fn place(w: &tauri::WebviewWindow, size: (f64, f64), corner: bool) -> Option<Anc
     let (at, is) = (w.outer_position().ok()?.to_logical::<f64>(sf), w.outer_size().ok()?.to_logical::<f64>(sf));
     let from = if corner { [s[0] + s[2] - size.0, s[1] + s[3] - size.1, size.0, size.1] } else { [at.x, at.y, is.width, is.height] };
     let (f, anchor) = resized(from, s, size.0, size.1);
+    if look { return Some(anchor); }
     w.set_size(LogicalSize::new(f[2], f[3])).ok()?;
     w.set_position(tauri::LogicalPosition::new(f[0], f[1])).ok()?;
     Some(anchor)
@@ -161,11 +198,11 @@ fn set_overlay_interactive(app: tauri::AppHandle, on: bool) -> Result<(), String
 }
 
 /// The bar grows into the panel and shrinks back. Says where the window is anchored, so the UI can put
-/// the bar at that end.
+/// the bar at that end. look: only say it, change nothing.
 #[tauri::command]
-fn fit_pill(app: tauri::AppHandle, w: f64, h: f64) -> Result<Anchor, String> {
+fn fit_pill(app: tauri::AppHandle, w: f64, h: f64, look: Option<bool>) -> Result<Anchor, String> {
     let pill = app.get_webview_window("pill").ok_or("no pill")?;
-    place(&pill, (w, h.max(56.0)), false).ok_or("cannot place the window".into())
+    place(&pill, (w, h.max(56.0)), false, look.unwrap_or(false)).ok_or("cannot place the window".into())
 }
 
 /// The agent is about to use the mouse in this area (x1, y1, x2, y2 in screen points). If our window is
@@ -211,7 +248,7 @@ async fn show_pip(app: tauri::AppHandle, on: bool) -> Result<(), String> {
         .title("OpenVelocity picture in picture")
         .transparent(true).decorations(false).shadow(false).always_on_top(true).skip_taskbar(true)
         .resizable(true).min_inner_size(220.0, 120.0).focused(false).visible_on_all_workspaces(true)
-        .position(x, y).inner_size(width, width * 0.65 + 34.0)
+        .position(x, y).inner_size(width, width * 0.65 + 34.0) // nothing shows until the page fades in
         .build().map_err(|e| e.to_string())?;
     let front = w.clone();
     w.run_on_main_thread(move || harden_window(&front, 101)).map_err(|e| e.to_string())
@@ -273,9 +310,16 @@ fn watch_pointer(w: &tauri::WebviewWindow) {
         *sent = Some(Instant::now());
         let Some(w) = WINDOW.get() else { return };
         if w.is_focused().unwrap_or(true) || event.is_null() { return; } // the page sees the mouse by itself
-        let at: Point = unsafe { msg_send![event, locationInWindow] };
-        let (Ok(sf), Ok(size)) = (w.scale_factor(), w.inner_size()) else { return };
-        let _ = w.emit("ov://pointer", [at.0, size.height as f64 / sf - at.1]);
+        // Where that is on the page, which is larger than the window. Web views count from the top left.
+        let Ok(ns) = w.ns_window() else { return };
+        let at: Point = unsafe {
+            let page = page_view(msg_send![ns as *mut AnyObject, contentView]);
+            if page.is_null() { return; }
+            let inside: Point = msg_send![event, locationInWindow];
+            let none: *mut AnyObject = std::ptr::null_mut();
+            msg_send![page, convertPoint: inside, fromView: none]
+        };
+        let _ = w.emit("ov://pointer", [at.0, at.1]);
     }
     extern "C" fn left(_: &AnyObject, _: Sel, _: *mut AnyObject) {
         if let Some(w) = WINDOW.get() { let _ = w.emit("ov://pointer", ()); }
@@ -319,7 +363,7 @@ fn build_overlay_windows(app: &tauri::App) -> tauri::Result<()> {
         .build()?;
     harden_window(&pill, 101);     // above normal floating windows (NSPopUpMenuWindowLevel)
     watch_pointer(&pill);
-    let _ = place(&pill, BAR, true); // bottom right, where it covers the least
+    let _ = place(&pill, BAR, true, false); // bottom right, where it covers the least
     Ok(())
 }
 

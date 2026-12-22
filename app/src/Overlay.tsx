@@ -29,7 +29,8 @@ export default function Overlay() {
           return { ...p, [c.agent]: { ...c, trail: moved ? [...trail, [c.x!, c.y!] as [number, number]].slice(-7) : trail } };
         });
       } else if (m.type === "cursor-gone") {
-        setCursors((p) => { const n = { ...p }; delete n[m.agent]; return n; });
+        setCursors((p) => (p[m.agent] ? { ...p, [m.agent]: { ...p[m.agent], hidden: true } } : p)); // fades first
+        setTimeout(() => setCursors((p) => { const { [m.agent]: gone, ...rest } = p; return gone?.hidden ? rest : p; }), 250);
       } else if (m.type === "selection") setSelected(m.id);
       else if (m.type === "run-state") {
         const waits = m.run.state === "review" || m.run.state === "paused";
@@ -48,16 +49,16 @@ export default function Overlay() {
   useEffect(() => { tauri("set_overlay_interactive", { on: drawing }); }, [drawing]);
 
   const list = Object.values(cursors).filter(c => c.owner === selected || c.mode === "background");
-  // In the background the screen is yours: no glow, and the cursor shows only where its window does.
-  const shown = list.filter((c) => !c.hidden), front = list.some((c) => c.mode !== "background");
+  // In the background the screen is yours: no glow, and the cursor fades where its window is covered.
+  const front = list.some((c) => c.mode !== "background");
   const waiting = selected && waitingByRun[selected];
   const working = list.some((c) => c.state === "working" || c.state === "thinking");
   const edge = !front ? null : waiting ? "var(--wait)" : working ? "var(--ag-2)" : null;
 
   return (
     <div className={`ov-overlay${drawing ? " drawing" : ""}`}>
-      {edge && <div className="edge" style={{ ["--edge" as any]: edge }} />}
-      {shown.map((c) => <AgentCursor key={c.agent} c={c} />)}
+      <div className={edge ? "edge on" : "edge"} style={edge ? { ["--edge" as any]: edge } : undefined} />
+      {list.map((c) => <AgentCursor key={c.agent} c={c} />)}
       {drawing && <DrawLayer onClose={() => setDrawing(false)} />}
     </div>
   );
@@ -73,11 +74,11 @@ function AgentCursor({ c }: { c: Cursor & { trail: [number, number][] } }) {
   for (let i = c.trail.length - 1; i >= 0; i--) { const p = c.trail[i], n = hops[0]; if (n && Math.hypot(p[0] - n[0], p[1] - n[1]) > 220) break; hops.unshift(p); }
   const pts = hops.map(([x, y]) => `${x},${y}`).join(" ");
   return (<>
-    {c.state === "working" && hops.length > 1 && (
+    {c.state === "working" && !c.hidden && hops.length > 1 && (
       <svg className="trail" style={{ left: 0, top: 0 }} width="100%" height="100%" aria-hidden="true">
         <polyline points={pts} fill="none" stroke={col} strokeWidth="2.5" strokeDasharray="2 6" strokeLinecap="round" opacity=".8" />
       </svg>)}
-    <div className={`cur st-${c.state}`} style={{ transform: `translate3d(${c.x}px, ${c.y}px, 0)`, ["--c" as any]: col }} role="img" aria-label={`${c.name}: ${label}`}>
+    <div className={`cur st-${c.state}${c.hidden ? " away" : ""}`} style={{ transform: `translate3d(${c.x}px, ${c.y}px, 0)`, ["--c" as any]: col }} role="img" aria-label={`${c.name}: ${label}`}>
       {(c.state === "thinking" || c.state === "done") && <span className={`ring${c.state === "thinking" ? " pulse" : ""}`} />}
       <Pointer color={col} />
       <span className="tag"><b>{c.name}</b>{label}</span>

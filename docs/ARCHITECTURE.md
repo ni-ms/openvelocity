@@ -8,6 +8,10 @@ Tauri starts the Node engine. A request goes through `server.ts` and `orchestrat
 
 The OpenCode planner uses a local server with a separate planner profile and no requested tool permissions. Unsupported reasoning variants fall back to the provider default. Background search uses a separate OpenCode CLI invocation. See the [README](../README.md#planner-and-diagnostics) for measurements and configuration.
 
+### The panel window
+
+Resizing a window together with its page shows the old picture in the wrong place for a frame. So the page has a fixed size (`PAGE` in `lib.rs`), stays pinned to the corner the bar sits in, and the window only reveals more or less of it. The window grows before the panel does and shrinks after it. When the bar is moved to another corner, `Pill.tsx` draws both sides before the window switches.
+
 ### Working in the background
 
 `desktop.py` keeps one target window (`DarwinBackend.bg`). While it is set, every tool applies to that window, so the engine works the same way in both modes. `ax --background` reads it and keeps a sliver of it uncovered, `capture --window` takes its picture with its open menus, and `input --to` posts events to its process instead of the shared pointer and keyboard. Command shortcuts go through the app's menu, because only the front app receives them. `input --watch` returns the front to the user's app when the target activates itself. `live` streams the window to the `pip` window through `pip.ts` and the feed. It is a separate program because macOS serves one capture at a time per program.

@@ -3,8 +3,8 @@
 // It folds up whenever a task starts working, so it never covers what is being done. Two levels:
 // All tasks, and one task (or a new one) inside it. Back always goes up a level. Settings sit beside
 // both, behind the gear in the bar.
-import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
-import { api, onTauriEvent, post, share, startDrag, stream, tauri, until, type LiveState, type Run, type Session } from "./api";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { known, load, onTauriEvent, post, share, startDrag, stream, tauri, until, type LiveState, type Run, type Session } from "./api";
 import { doing } from "./ChainOfThought";
 import Hints from "./Hints";
 import Icon, { Grip, Logo } from "./Icon";
@@ -16,7 +16,8 @@ import "./panel.css";
 type View = "task" | "tasks" | "settings";
 const REPLY_SHOWN_MS = 5 * 60_000;
 const WIDTH = { bar: 380, panel: 480 };
-const CLOSE_MS = 180; // as long as the panel takes to fade (panel.css)
+const CLOSE_MS = 180, HEIGHT_MS = 220; // as long as the panel takes to fade and to change height (panel.css)
+let pipGone: ReturnType<typeof setTimeout> | undefined;
 interface Anchor { up: boolean; right: boolean }
 
 // The window grows with the panel, so the limit comes from the screen, not from the window.
@@ -36,6 +37,8 @@ export default function Pill() {
   const [anchor, setAnchor] = useState<Anchor>({ up: true, right: true });
   const root = useRef<HTMLDivElement>(null);
   const before = useRef<View>("task"); // where Settings goes back to
+  // Loaded ahead, so the views that need them open complete.
+  useEffect(() => { for (const path of ["/api/settings", "/api/providers", "/api/sessions"]) load(path).catch(() => {}); }, []);
 
   const session = selected ? runs[selected] : undefined;
   const active = session && BUSY.has(session.state) ? session : undefined;
@@ -51,7 +54,10 @@ export default function Pill() {
     if (m.type === "run") keep(m.run);
     else if (m.type === "selection") setSelected(m.id);
     else if (m.type === "live") setLive((p) => share(p, m.live));
-    else if (m.type === "pip") void tauri("show_pip", { on: m.open }); // its window exists only while it is used
+    else if (m.type === "pip") { // its window exists only while it is used, and fades before it goes
+      clearTimeout(pipGone);
+      if (m.open) void tauri("show_pip", { on: true }); else pipGone = setTimeout(() => void tauri("show_pip", { on: false }), 260);
+    }
     else if (m.type === "make-way") return tauri("make_way", { area: m.area });
   }, () => { void tauri("make_way", { area: null }); void tauri("show_pip", { on: false }); })), [keep]); // never stay untouchable if the engine is gone
   useEffect(() => {
@@ -70,27 +76,57 @@ export default function Pill() {
   }, [open]);
 
   // Size the window to the content, once per frame and only when it really changed. The bar stays at the
-  // edge of the screen it is nearest to, and the panel opens away from it.
+  // edge of the screen it is nearest to, and the panel opens away from it. The panel changes height smoothly:
+  // a window that has to grow does so first, and one that has to shrink waits until the panel has.
   const width = shown ? WIDTH.panel : WIDTH.bar;
   useEffect(() => {
-    const el = root.current; if (!el) return;
-    let frame = 0, sent = 0, moved: ReturnType<typeof setTimeout> | undefined;
-    const fit = async (again = false) => {
-      frame = 0;
-      const h = Math.ceil(el.getBoundingClientRect().height);
-      if (h === sent && !again) return;
-      sent = h;
+    const bar = root.current!.querySelector<HTMLElement>(".pill-bar")!, body = root.current!.querySelector<HTMLElement>(".panel-body"), panel = body?.parentElement;
+    let frame = 0, size = 0, wanted = 0, gone = false, later: ReturnType<typeof setTimeout> | undefined, moved: ReturnType<typeof setTimeout> | undefined;
+    const place = async (h: number) => {
+      size = h;
       const to = await tauri<Anchor>("fit_pill", { w: width, h });
-      if (to) setAnchor((p) => share(p, to));
+      if (to && !gone) setAnchor((p) => share(p, to));
     };
-    let gone = false;
+    const fit = async () => {
+      frame = 0;
+      const inner = body ? body.offsetHeight + 2 : 0, h = bar.offsetHeight + 16 + (body ? inner + 8 : 0); // 2: its border
+      if (h === wanted) return;
+      wanted = h;
+      clearTimeout(later);
+      const settle = () => { if (panel && !gone) panel.style.height = `${inner}px`; };
+      if (h < size) { settle(); later = setTimeout(() => void place(h), HEIGHT_MS); return; }
+      await place(h);
+      settle();
+    };
     void fit().finally(() => { if (!gone && width === WIDTH.panel) setRoomy(true); });
     const ro = new ResizeObserver(() => { frame ||= requestAnimationFrame(() => void fit()); });
-    ro.observe(el);
-    // Dragged somewhere else: the nearest edge may be another one now.
-    const off = until(onTauriEvent("tauri://move", () => { clearTimeout(moved); moved = setTimeout(() => void fit(true), 250); }));
-    return () => { gone = true; ro.disconnect(); cancelAnimationFrame(frame); clearTimeout(moved); off(); };
+    ro.observe(bar); if (body) ro.observe(body);
+    // Dragged somewhere else: the nearest edge may be another one now. The window then shows another side of
+    // the page, so what is here is drawn there too before it switches, or it would be empty for a moment.
+    const relocate = async () => {
+      const el = root.current, to = size ? await tauri<Anchor>("fit_pill", { w: width, h: size, look: true }) : undefined;
+      if (!el || !to || gone || (to.up === (el.dataset.up === "true") && to.right === (el.dataset.right === "true"))) return;
+      const twin = el.cloneNode(true) as HTMLElement;
+      for (const [name, on] of [["data-up", to.up], ["data-right", to.right]] as const) if (on) twin.setAttribute(name, "true"); else twin.removeAttribute(name);
+      twin.classList.add("twin");
+      twin.inert = true;
+      el.after(twin);
+      const drawn = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      await drawn();
+      await tauri("fit_pill", { w: width, h: size });
+      if (!gone) setAnchor((p) => share(p, to));
+      await drawn();
+      twin.remove();
+    };
+    const off = until(onTauriEvent("tauri://move", () => { clearTimeout(moved); moved = setTimeout(() => void relocate(), 250); }));
+    return () => { gone = true; ro.disconnect(); cancelAnimationFrame(frame); clearTimeout(later); clearTimeout(moved); off(); };
   }, [width]);
+
+  // A new view comes in softly instead of all at once.
+  useLayoutEffect(() => {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    root.current?.querySelector(".panel-body")?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: "ease-out" });
+  }, [view, selected]);
 
   // Out of the way as soon as work starts, and back when a plan needs your approval.
   const working = active?.state === "planning" || active?.state === "running", approving = active?.state === "review" || Boolean(active?.steps.some((s) => s.part && s.state === "blocked"));
@@ -164,6 +200,7 @@ export default function Pill() {
       <Hints />
       {shown && (
         <main className="panel" data-view={view} inert={!open}>
+          <div className="panel-body">
           {view === "settings" ? <Settings onBack={back} />
             : view === "tasks" ? (<>
               <div className="head">
@@ -180,6 +217,7 @@ export default function Pill() {
               <Composer key={`composer-${selected}`} state={session?.state} disabled={switching} send={send} />
               {err && <div className="error-text" role="alert">{err}</div>}
             </>)}
+          </div>
         </main>
       )}
     </div>
@@ -225,6 +263,17 @@ function Entry({ draft, setDraft, waits, enter, close }: { draft: string; setDra
   );
 }
 
+/** Quick steps would make the text flicker: each one stays long enough to be read. What matters shows at once. */
+function useSteady(text: string, urgent: boolean): string {
+  const [shown, setShown] = useState(text), since = useRef(0);
+  useEffect(() => {
+    if (text === shown) return;
+    const t = setTimeout(() => { since.current = Date.now(); setShown(text); }, urgent ? 0 : Math.max(0, since.current + 700 - Date.now()));
+    return () => clearTimeout(t);
+  }, [text, shown, urgent]);
+  return urgent ? text : shown;
+}
+
 interface BarProps {
   live: LiveState | null; session?: Run; active?: Run; open: boolean; up: boolean; settings: boolean; toggle: () => void; toggleSettings: () => void;
   typing: boolean; setTyping: (on: boolean) => void; type: () => void; enter: (text: string) => Promise<boolean>; waits: boolean; err: string;
@@ -252,6 +301,8 @@ function Bar({ live, session, active, open, up, settings, toggle, toggleSettings
   }
   if (active && !live?.error && !err) mark = <span className={waiting ? "mark wait" : "mark"}><span className="live-dot" /></span>;
 
+  const steady = useSteady(text, !active || waiting || tone === "bad" || Boolean(heard));
+
   // Stop means stop everything: the task and the always-on mic.
   const stop = () => {
     if (active) void post(`/api/runs/${active.id}/stop`);
@@ -264,7 +315,7 @@ function Bar({ live, session, active, open, up, settings, toggle, toggleSettings
       <Grip onMouseDown={startDrag} />
       {mark}
       {typing ? <Entry draft={draft} setDraft={setDraft} waits={waits} enter={enter} close={() => setTyping(false)} />
-        : <button className={`bar-text ${tone}`} aria-description="Type a request" onClick={type}><span>{text}</span></button>}
+        : <button className={`bar-text ${tone}`} aria-description="Type a request" onClick={type}><span key={heard ? "heard" : steady}>{steady}</span></button>}
       {active && open && <Elapsed since={active.startedAt} />}
       {active?.state === "paused" && <button className="gbtn solid" onClick={() => post(`/api/runs/${active.id}/resume`)}>Resume</button>}
       {active && <button className="gbtn" {...tip("Stop", KEYS.stop)} onClick={stop}>Stop</button>}
@@ -323,9 +374,9 @@ const Composer = memo(function Composer({ state, disabled, send }: { state?: str
 const STATE: Record<string, [string, string]> = { planning: ["Working", ""], running: ["Working", ""], review: ["Waiting for you", "wait"], paused: ["Paused", "wait"], asking: ["Needs your answer", "wait"], done: ["Done", "good"], failed: ["Failed", "bad"], stopped: ["Stopped", "dim"] };
 
 function TaskList({ onOpen, current }: { onOpen: (id: string) => void; current: string | null }) {
-  const [list, setList] = useState<Session[] | null>(null);
+  const [list, setList] = useState<Session[] | null>(() => known("/api/sessions") ?? null);
   const [err, setErr] = useState("");
-  useEffect(() => { api<Session[]>("/api/sessions").then(setList, (e) => setErr(e.message)); }, []);
+  useEffect(() => { load<Session[]>("/api/sessions").then(setList, (e) => setErr(e.message)); }, []);
   if (err) return <div className="error-text" role="alert">{err}</div>;
   if (!list) return <div className="empty">Loading</div>;
   if (!list.length) return <div className="empty">No tasks yet. Start one with New task.</div>;

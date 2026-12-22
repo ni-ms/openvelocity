@@ -49,8 +49,9 @@ export default function Hints() {
     const el = box.current;
     if (!el || !hint || hint.over) return;
     const { offsetWidth: w, offsetHeight: h } = el, { at } = hint;
-    el.style.left = `${Math.max(6, Math.min(innerWidth - w - 6, at.left + at.width / 2 - w / 2))}px`;
-    el.style.top = `${at.top > h + 10 ? at.top - h - 6 : at.bottom + 6}px`;
+    const room = document.querySelector(".pill-win")!.getBoundingClientRect(); // the page is larger than the window
+    el.style.left = `${Math.max(room.left + 6, Math.min(room.right - w - 6, at.left + at.width / 2 - w / 2))}px`;
+    el.style.top = `${at.top - room.top > h + 10 ? at.top - h - 6 : at.bottom + 6}px`;
   }, [hint]);
   if (!hint) return null;
   const { over } = hint;

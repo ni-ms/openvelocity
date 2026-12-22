@@ -1,7 +1,7 @@
 // Memory: everything the agent has learned (from research or after a mistake), grouped by app.
 // Updates live as new lessons are learned or scored; each one can be edited or forgotten.
 import { useEffect, useMemo, useState } from "react";
-import { api, stream, until } from "./api";
+import { api, known, load, stream, until } from "./api";
 
 interface Lesson { id: number; app: string; text: string; score: number; uses: number; created_at: number; last_used_at: number | null }
 
@@ -12,15 +12,15 @@ const ago = (t?: number | null) => {
 };
 
 export default function Lessons() {
-  const [list, setList] = useState<Lesson[] | null>(null);
+  const [list, setList] = useState<Lesson[] | null>(() => known("/api/lessons") ?? null);
   const [q, setQ] = useState("");
   const [editing, setEditing] = useState<number | null>(null);
   const [draft, setDraft] = useState("");
 
-  const load = () => api<Lesson[]>("/api/lessons").then(setList).catch(() => setList([]));
+  const refresh = () => load<Lesson[]>("/api/lessons").then(setList).catch(() => setList([]));
   useEffect(() => {
-    load();
-    return until(stream(["lessons"], load));
+    refresh();
+    return until(stream(["lessons"], refresh));
   }, []);
 
   const groups = useMemo(() => {
@@ -34,8 +34,8 @@ export default function Lessons() {
     return [...g.entries()];
   }, [list, q]);
 
-  const save = async (id: number) => { await api(`/api/lessons/${id}`, { method: "PUT", body: { text: draft } }); setEditing(null); load(); };
-  const forget = (id: number) => api(`/api/lessons/${id}`, { method: "DELETE" }).then(load);
+  const save = async (id: number) => { await api(`/api/lessons/${id}`, { method: "PUT", body: { text: draft } }); setEditing(null); refresh(); };
+  const forget = (id: number) => api(`/api/lessons/${id}`, { method: "DELETE" }).then(refresh);
   const total = list?.length ?? 0;
 
   return (<>
