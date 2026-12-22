@@ -23,8 +23,9 @@ ${body}`, { mode: 0o700 });
 }
 process.env.CLAUDE_TEST_LEAK = "1";
 process.env.OV_CLAUDE = fake("claude", `
-if (args.includes("--version")) { say("1"); process.exit(); }
 lines((m) => {
+  if (m.type === "control_request") return say({ type: "control_response", response: { response: { models: [{ value: "default", resolvedModel: "claude-o", displayName: "Default (recommended)" }, { value: "small", resolvedModel: "claude-s", displayName: "Small" },
+    { value: "opus", resolvedModel: "claude-o", displayName: "Opus 9", supportsEffort: true, supportedEffortLevels: ["low", "max"] }] } } });
   note({ message: m });
   const text = m.message.content.at(-1).text;
   if (text === "slow") return;
@@ -39,7 +40,7 @@ lines((m) => {
   note({ method: m.method, params: m.params, answered: m.result ?? m.error });
   const ok = (result) => say({ id: m.id, result });
   if (m.method === "initialize") return ok({});
-  if (m.method === "model/list") return ok({ data: [{ model: "big", isDefault: true, inputModalities: ["text", "image"], supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "medium" }, { reasoningEffort: "high" }] }, { model: "plain", inputModalities: ["text"], supportedReasoningEfforts: [{ reasoningEffort: "medium" }] }, { model: "old", hidden: true }] });
+  if (m.method === "model/list") return ok({ data: [{ model: "big", displayName: "Big One", isDefault: true, inputModalities: ["text", "image"], supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "medium" }, { reasoningEffort: "high" }, { reasoningEffort: "xhigh", description: "Deepest" }] }, { model: "plain", inputModalities: ["text"], supportedReasoningEfforts: [{ reasoningEffort: "medium" }] }, { model: "old", hidden: true }] });
   if (m.method === "thread/start") return ok({ thread: { id: "t" + ++threads } });
   if (m.method !== "turn/start") return m.id && m.method && ok({});
   const threadId = m.params.threadId, text = m.params.input[0].text;
@@ -59,7 +60,8 @@ lines((m) => {
   note({ method: m.method, params: m.params, answered: m.result ?? m.error });
   const ok = (result) => say({ jsonrpc: "2.0", id: m.id, result });
   if (m.method === "session/list") return ok({ sessions: [{ sessionId: "00000000-0000-4000-8000-0000000000aa", cwd: m.params.cwd }, { sessionId: "00000000-0000-4000-8000-0000000000bb", cwd: "/somewhere/else" }] });
-  if (m.method === "session/new") return ok({ sessionId: id(), configOptions: [{ id: "model", options: [{ value: "one" }, { value: "two" }] }] });
+  if (m.method === "session/new") return ok({ sessionId: id(), configOptions: [{ id: "model", currentValue: "two", options: [{ value: "one", name: "One" }, { value: "two", name: "Two" }] }] });
+  if (m.params?.configId === "model") return ok({ configOptions: [{ id: "thought_level", options: (m.params.value === "one" ? ["low", "high"] : ["low"]).map((value) => ({ value, name: value + "!" })) }] });
   if (m.method !== "session/prompt") return m.id && m.method && ok({});
   const sessionId = m.params.sessionId;
   say({ jsonrpc: "2.0", id: 900, method: "session/request_permission", params: { sessionId } });
@@ -70,7 +72,7 @@ lines((m) => {
 
 const skip = process.platform === "win32";
 const until = async (ok: () => boolean) => { for (let i = 0; i < 100 && !ok(); i++) await new Promise((r) => setTimeout(r, 30)); assert.ok(ok()); };
-const { chat, effortFor, listModels, supportsImages } = await import("../src/providers.ts");
+const { chat, effortFor, listModels, readThinking, supportsImages } = await import("../src/providers.ts");
 const assistants = await import("../src/assistants.ts");
 const cfg = (kind: any, model = "") => ({ kind, model, apiKey: "", baseUrl: "" });
 test.after(() => { assistants.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -93,7 +95,8 @@ test("Claude Code plans without tools, and the next question finds a process alr
   const t0 = performance.now();
   await assert.rejects(chat(cfg("claude-code", "m"), "SYSTEM", "slow", AbortSignal.timeout(100)));
   assert.ok(performance.now() - t0 < 2000);
-  assert.ok((await listModels(cfg("claude-code"))).includes("opus"));
+  assert.deepEqual(await listModels(cfg("claude-code")), [{ id: "small", name: "Small", isDefault: false, levels: [] },
+    { id: "opus", name: "Opus 9", isDefault: true, levels: [{ id: "low", name: "Low" }, { id: "max", name: "Max" }] }]);
 });
 
 test("Codex uses one server, an unsaved thread per question, and refuses to run anything", { skip }, async () => {
@@ -107,7 +110,9 @@ test("Codex uses one server, an unsaved thread per question, and refuses to run 
   assert.equal(turns.find((t) => t.params.input[0].text === "one").params.input[1].url, "data:image/png;base64,QUJD");
   assert.equal(turns.find((t) => t.params.input[0].text === "two").params.effort, "medium", "the nearest level this model has");
   await until(() => calls().some((c) => c.tool === "codex" && c.answered?.message === "Not available"));
-  assert.deepEqual(await listModels(cfg("codex")), ["big", "plain"]);
+  const [big, plain] = await listModels(cfg("codex"));
+  assert.deepEqual([big.name, big.isDefault, big.levels!.map((l) => l.id), big.levels!.at(-1)], ["Big One", true, ["low", "medium", "high", "xhigh"], { id: "xhigh", name: "Extra high", hint: "Deepest" }]);
+  assert.deepEqual([plain.id, plain.levels!.map((l) => l.id)], ["plain", ["medium"]]);
   assert.deepEqual([await supportsImages(cfg("codex")), await supportsImages(cfg("codex", "plain"))], [true, false]);
   await assert.rejects(chat(cfg("codex"), "SYSTEM", "limit"), /Codex: You've hit your usage limit\. Pick another provider/);
   await assert.rejects(chat(cfg("codex"), "SYSTEM", "slow", AbortSignal.timeout(200)));
@@ -125,7 +130,8 @@ test("Antigravity answers in a session that is deleted with its screenshot", { s
   assert.deepEqual(mine().filter((c) => c.method === "session/set_config_option").map((c) => c.params.value), ["two", "low"]);
   assert.equal(mine().find((c) => c.method === "session/prompt").params.prompt[1].data, "QUJD");
   await until(() => mine().some((c) => c.answered?.outcome?.outcome === "cancelled"));
-  assert.deepEqual(await listModels(cfg("antigravity")), ["one", "two"]);
+  assert.deepEqual(await listModels(cfg("antigravity")), [{ id: "one", name: "One", isDefault: false, levels: [{ id: "low", name: "low!" }, { id: "high", name: "high!" }] },
+    { id: "two", name: "Two", isDefault: true, levels: [{ id: "low", name: "low!" }] }]);
   await until(() => !fs.existsSync(saved));
   await until(() => mine().some((c) => c.args?.[0] === "conversations"));
   const deleted = mine().filter((c) => c.args?.[0] === "conversations").flatMap((c) => c.args.slice(3));
@@ -142,7 +148,8 @@ test("a missing assistant says how to go on", { skip }, async () => {
 });
 
 test("the thinking level applies to planning, and an API that refuses a setting is asked without it", async () => {
-  assert.deepEqual(["auto", "quick", "balanced", "thorough"].map((t: any) => [effortFor(t, false), effortFor(t, true)]), [["quick", "low"], ["quick", "quick"], ["low", "low"], ["high", "high"]]);
+  assert.deepEqual([undefined, "auto", "xhigh"].map((t) => [effortFor(t, false), effortFor(t, true)]), [["quick", "careful"], ["quick", "careful"], ["xhigh", "xhigh"]]);
+  assert.deepEqual(["thorough", "balanced", "max", "", 5, "a b"].map(readThinking), ["high", "medium", "max", "auto", "auto", "auto"]);
   const seen: any[] = [];
   const server = createServer(async (req, res) => {
     let data = ""; for await (const c of req) data += c;
@@ -158,5 +165,23 @@ test("the thinking level applies to planning, and an API that refuses a setting 
     assert.equal(seen.length, 6, "each refused setting costs one extra request, once");
     assert.equal(seen[1].reasoning_effort, "high");
     assert.equal(seen[3].output_config.effort, "high");
+  } finally { server.close(); }
+});
+
+test("models of an API come with their names and levels, as far as it tells", async () => {
+  const seen: string[] = [];
+  const server = createServer((req, res) => {
+    seen.push(req.url!);
+    res.end(JSON.stringify({ data: [
+      { id: "c", display_name: "Claude C", capabilities: { effort: { supported: true, max: { supported: true }, low: { supported: true }, xhigh: { supported: false } } } },
+      { id: "b", name: "B", supported_parameters: ["reasoning"], reasoning: { supported_efforts: ["high", "low"] } }, { id: "d", name: "D", supported_parameters: ["seed"] }, { id: "a" }] }));
+  }).listen(0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const list = await listModels({ kind: "anthropic", baseUrl, apiKey: "k", model: "" });
+    assert.deepEqual(list.map((m) => [m.id, m.name, m.levels?.map((l) => l.id)]), [["a", "a", undefined], ["b", "B", ["low", "high"]], ["c", "Claude C", ["low", "max"]], ["d", "D", []]]);
+    await listModels({ kind: "openai", baseUrl, apiKey: "k", model: "" });
+    assert.deepEqual(seen, ["/models?limit=1000", "/models"]);
   } finally { server.close(); }
 });

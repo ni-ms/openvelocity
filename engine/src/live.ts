@@ -9,6 +9,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import { log } from "./log.ts";
+import { bestReading } from "./voice.ts";
 
 const HELPER = process.env.OV_LISTEN ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "ov-listen");
 
@@ -20,7 +21,8 @@ export interface LiveState { on: boolean; engine: "apple" | "cloud"; partial: st
 const CONTEXT_MS = 90_000;
 /** The person kept talking, but nothing more was understood: act on what there is after this long. */
 const RESUMED_MS = 30_000;
-type Judge = (text: string, signal: AbortSignal, before: string) => Promise<boolean | { complete: boolean; addressed: boolean }>;
+/** Is this all of it, and is it for us? text: what was probably said, given all readings of it. */
+type Judge = (text: string, signal: AbortSignal, before: string, readings: string[]) => Promise<boolean | { complete: boolean; addressed: boolean; text?: string }>;
 
 export class Live extends EventEmitter {
   state: LiveState = { on: false, engine: "apple", partial: "", heard: "", error: "", ready: false };
@@ -38,6 +40,10 @@ export class Live extends EventEmitter {
   private sequence = 0;
   private resetting = 0;
   private canReset = false;
+  /** Names to listen for. onDevice: the sound and these names stay on this computer. */
+  words: (onDevice: boolean) => string[] = () => [];
+  private onDevice = false;
+  private told = "";
   private overheard: { text: string; t: number }[] = [];
   private pending = "";
   private pendingTimer: ReturnType<typeof setTimeout> | null = null;
@@ -55,7 +61,7 @@ export class Live extends EventEmitter {
     if (process.platform !== "darwin") { this.set({ on: false, error: "Live mode needs macOS for now." }); return; }
     if (!fs.existsSync(HELPER)) { this.set({ on: false, error: "Mic helper not built. Run ./dev.sh again." }); return; }
     if (engine === "cloud" && (!stt?.apiKey || !stt.baseUrl || !stt.model)) { this.set({ on: false, error: "Set the speech API URL, model and key in Settings -> Live mode." }); return; }
-    this.stt = stt; this.wake = wakeWord.trim().toLowerCase();
+    this.stt = stt; this.onDevice = false; this.told = ""; this.wake = wakeWord.trim().toLowerCase();
     this.stopWords = stopWords.map((w) => w.trim().toLowerCase()).filter(Boolean);
     const p = spawn(HELPER, ["--engine", engine === "cloud" ? "vad" : "apple", "--silence", String(config.micSilenceSeconds)], { stdio: ["pipe", "pipe", "pipe"] });
     this.proc = p;
@@ -65,12 +71,12 @@ export class Live extends EventEmitter {
       let m: any; try { m = JSON.parse(line); } catch { log("live.helper_output", { line }, "warn"); return; }
       log("live.helper", m, m.type === "partial" ? "debug" : "info");
       if (m.type === "reset") { this.resetting = Math.max(0, this.resetting - 1); return; }
-      if (m.type === "ready") { this.canReset = Boolean(m.canReset); this.set({ ready: true }); }
+      if (m.type === "ready") { this.canReset = Boolean(m.canReset); this.onDevice = m.onDevice === true; this.set({ ready: true }); this.tellWords(); }
       else if (this.resetting) {
         if (m.type === "utterance") fs.rm(m.path, () => {});
       }
       else if (m.type === "partial") this.partial(m.text);
-      else if (m.type === "final") this.utterance(m.text);
+      else if (m.type === "final") this.utterance(bestReading(m.text, m.second), [m.text, m.second]);
       else if (m.type === "utterance") this.utterance(this.transcribe(m.path));
       else if (m.type === "error") this.set({ error: m.message });
     });
@@ -78,6 +84,13 @@ export class Live extends EventEmitter {
     p.stdin!.on("error", () => {});
     p.on("error", e => { if (this.proc === p) { this.stop(); this.set({ error: e.message }); } });
     p.on("exit", () => { if (this.proc === p) { this.proc = null; this.stop(); } });
+  }
+
+  /** Pass on the names to listen for when they have changed. */
+  tellWords(): void {
+    if (!this.proc || !this.state.ready || this.state.engine !== "apple") return;
+    const line = `words ${JSON.stringify(this.words(this.onDevice))}\n`;
+    if (line !== this.told) this.proc.stdin?.write(this.told = line);
   }
 
   private clearTimer(): void {
@@ -149,49 +162,57 @@ export class Live extends EventEmitter {
     }, Math.max(0, ms));
   }
 
-  private stopCommand(text: string): void {
+  private stopCommand(text: string): boolean {
     const norm = text.toLowerCase().replace(/[.!?,]+$/, "").trim();
-    if (!this.stopWords.includes(norm) && !this.stopWords.includes(norm.replace(/^(?:ok(?:ay)?|please)[, ]+/, ""))) return;
+    if (!this.stopWords.includes(norm) && !this.stopWords.includes(norm.replace(/^(?:ok(?:ay)?|please)[, ]+/, ""))) return false;
     this.cancelPending();
     this.set({ partial: "", heard: text });
     this.onStop();
+    return true;
   }
 
   // Cloud transcription can overlap. Decide in capture order so a slower fragment
   // cannot steer the planner after its correction. Stop bypasses the queue.
-  private utterance(raw: string | Promise<string>): void {
+  private utterance(raw: string | Promise<string>, others: (string | undefined)[] = []): void {
     const { signal } = this.conversation;
     const seq = ++this.sequence, at = Date.now();
     this.clearTimer();
     this.set({ partial: "", error: "" });
     const transcript = Promise.resolve(raw).then(t => {
       const text = t.trim();
-      if (!signal.aborted) this.stopCommand(text);
+      if (!signal.aborted) [text, ...others].some((t) => t && this.stopCommand(t)); // whichever recognizer got it
       return text;
     }).catch(e => {
       if (!signal.aborted) this.set({ error: (e as Error).message });
       return null;
     });
     this.decisions = this.decisions.then(async () => {
-      let text = await transcript;
+      const heard = await transcript;
       if (signal.aborted) return;
-      if (text === null) { if (this.pending) this.deliverLater(0, at); return; } // keep what was understood
-      log("live.utterance", { text });
+      if (heard === null) { if (this.pending) this.deliverLater(0, at); return; } // keep what was understood
+      let texts = [heard, ...others.map((t) => t?.trim() ?? "")].filter((t, i, all) => t && all.indexOf(t) === i);
+      log("live.utterance", { text: heard, texts });
       if (this.wake) {
-        const i = text.toLowerCase().indexOf(this.wake);
-        if (i >= 0) text = text.slice(i + this.wake.length).replace(/^[\s,.!:]+/, "");
+        const called = texts.filter((t) => t.toLowerCase().includes(this.wake));
+        if (called.length) texts = called.map((t) => t.slice(t.toLowerCase().indexOf(this.wake) + this.wake.length).replace(/^[\s,.!:]+/, "")).filter(Boolean);
         else if (!this.pending) return;
       }
-      if (!text && !this.pending) return;
-      const joined = [this.pending, text].filter(Boolean).join(" ");
+      if (!texts.length && !this.pending) return;
+      const readings = (texts.length ? texts : [""]).map((t) => [this.pending, t].filter(Boolean).join(" "));
+      let joined = readings[0];
       this.pending = "";
       if (seq === this.sequence) this.set({ heard: joined });
-      const judged = await this.isComplete(joined, AbortSignal.any([signal, AbortSignal.timeout(6000)]), this.before()).catch((e) => {
+      const judged = await this.isComplete(joined, AbortSignal.any([signal, AbortSignal.timeout(6000)]), this.before(), readings).catch((e) => {
         if (!signal.aborted) log("live.decision_failed", { error: e }, "warn");
         return true; // the mic is on because the person wants to be heard: act on it rather than lose it
       });
       if (signal.aborted) return;
       const complete = typeof judged === "boolean" ? judged : judged.complete;
+      if (typeof judged !== "boolean" && judged.text && judged.text !== joined) {
+        log("live.corrected", { text: judged.text, readings });
+        joined = judged.text;
+        if (seq === this.sequence) this.set({ heard: joined });
+      }
       if (typeof judged !== "boolean" && !judged.addressed) {
         log("live.ignored", { text: joined, kind: "unaddressed" });
         this.overheard.push({ text: joined, t: at });
@@ -220,6 +241,8 @@ export class Live extends EventEmitter {
       const form = new FormData();
       form.append("file", new Blob([fs.readFileSync(file)], { type: "audio/wav" }), "speech.wav");
       form.append("model", cfg.model);
+      const words = this.words(false);
+      if (words.length) form.append("prompt", words.join(", ").slice(0, 800)); // names to expect
       const r = await fetch(cfg.baseUrl.replace(/\/$/, "") + "/audio/transcriptions", { method: "POST", signal, headers: { authorization: `Bearer ${cfg.apiKey}` }, body: form });
       const j: any = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(`speech API ${r.status}: ${JSON.stringify(j).slice(0, 200)}`);

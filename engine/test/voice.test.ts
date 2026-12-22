@@ -7,6 +7,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { Orchestrator, plannerContext, recentTasks } from "../src/orchestrator.ts";
 import { Memory } from "../src/memory.ts";
+import { bestReading, hearInput, readHeard } from "../src/voice.ts";
+import { names, vocabulary } from "../src/vocabulary.ts";
 
 test("New Task drops old decisions, partial speech, timers and duplicate suppression", async t => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 20_000 });
@@ -165,4 +167,57 @@ test("the listener waits for silence, not for the transcript to catch up", { ski
   assert.deepEqual(run(8, t => t < 4, [[1, "make a deck about the kitchen rules"], [3, "for my roommates"], [4.1, "for my roommates please"]]),
     [["make a deck about the kitchen rules for my roommates please", 6]], "the recognizer started over in the middle");
   assert.deepEqual(run(9, () => true, [[1, "stop"]]), [["stop", 6]], "music does not keep it open forever");
+});
+
+test("the corrected sentence is what gets carried out, and kept for the rest of it", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 20_000 });
+  const commands: string[] = [], seen: string[][] = [];
+  const live: any = new Live(text => commands.push(text), () => {}, async (_text, _signal, _before, readings) => {
+    seen.push(readings);
+    return { complete: seen.length > 1, addressed: true, text: readings[0].replace("Exhale draw", "Excalidraw") };
+  });
+  live.utterance("Open Exhale draw", ["Open Exhale draw", "Open Excalibur."]); await next(); await next();
+  live.utterance("and draw a cat", ["and draw a cat", ""]); await next(); await next();
+  assert.deepEqual(seen, [["Open Exhale draw", "Open Excalibur."], ["Open Excalidraw and draw a cat"]]);
+  assert.deepEqual(commands, ["Open Excalidraw and draw a cat"]);
+});
+
+test("either recognizer can hear the stop word and the wake word", async () => {
+  const commands: string[] = []; let stops = 0;
+  const live: any = new Live(text => commands.push(text), () => stops++);
+  live.stopWords = ["stop"];
+  live.utterance("top", ["top", "Stop."]); await next(); await next();
+  assert.equal(stops, 1); assert.deepEqual(commands, []);
+  live.wake = "velocity";
+  live.utterance("Philosophy open mail", ["Philosophy open mail", "Velocity, open mail."]); await next(); await next();
+  assert.deepEqual(commands, ["open mail."]);
+});
+
+test("a correction has to sound like what was heard", () => {
+  const reply = (text: unknown) => JSON.stringify({ text, complete: true, addressed: true });
+  assert.equal(readHeard(reply("Open Excalidraw and draw a cat"), ["Open sky draw and draw app", "Open Excalibra and DrawCap."]).text, "Open Excalidraw and draw a cat");
+  assert.equal(readHeard(reply("Sure, I will open the browser and look for that"), ["Open mail"]).text, "Open mail");
+  for (const missing of ["", undefined, 5]) assert.equal(readHeard(reply(missing), ["Open mail"]).text, "Open mail");
+  assert.throws(() => readHeard('{"text":"x"}', ["x"]), /Invalid speech decision/);
+  assert.equal(bestReading("Open", "Open the latest report."), "Open the latest report.");
+  assert.equal(bestReading("Search for David Guetta", "Search for David Get Up"), "Search for David Guetta");
+  assert.match(hearInput(["a", "b"], { words: ["FFmpeg"] }), /FFmpeg\nReading 1: "a"\nReading 2: "b"/);
+});
+
+test("names come from the user's list, the conversation, the apps and the screen", () => {
+  assert.deepEqual(names("Downloaded Big Buck Bunny with yt-dlp and FFmpeg. The file is in ~/shorts/a.mp4, see GitHub. Then David Guetta's song."),
+    ["Big Buck Bunny", "FFmpeg", "GitHub", "David Guetta"]);
+  assert.deepEqual(names("open the browser and scroll down"), []);
+  const list = vocabulary("Hanshake, xQc", [{ role: "user", text: "Open Strudel", t: 1 }], ["Ghostty", "strudel"], ["Window of Alan Walker"]);
+  assert.deepEqual(list, ["Hanshake", "xQc", "Strudel", "Alan Walker", "Ghostty"]);
+  assert.equal(vocabulary("", [], Array.from({ length: 300 }, (_, i) => `App${i}`)).length, 100);
+});
+
+test("the helper is told the names once they change", () => {
+  const live: any = new Live(() => {}, () => {}), sent: string[] = [];
+  let words = ["Strudel"];
+  live.words = () => words; live.tellWords();
+  live.proc = { stdin: { write: (l: string) => sent.push(l) } }; live.state.ready = true;
+  live.tellWords(); live.tellWords(); words = ["FFmpeg"]; live.tellWords();
+  assert.deepEqual(sent, ['words ["Strudel"]\n', 'words ["FFmpeg"]\n']);
 });

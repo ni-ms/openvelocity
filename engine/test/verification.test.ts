@@ -272,3 +272,61 @@ test("a redirect cancels a slow second opinion without waiting for the stale ver
     assert.equal(run.state, "done");
   } finally { clearTimeout(timeout); srv.closeAllConnections(); srv.close(); }
 });
+
+/** A desktop where `front` is what has the keyboard: input meant for another app is refused, like the real one does. */
+async function messenger(plans: object[], { focus = (_n: string): string | void => {}, start = "Pager" } = {}) {
+  const http = await import("node:http"), sent: string[] = [], prompts: string[] = [];
+  const state = { front: start, behind: start }; // our own panel is never read: the app behind it is
+  const orch = new Orchestrator({
+    call: async (name: string, a: any) => {
+      if (name === "ui_elements") {
+        if (state.front !== "Own panel") state.behind = state.front;
+        const chat = state.behind === "Pager";
+        return JSON.stringify({ app: chat ? "\u200ePager" : state.behind, skippedSelf: state.front === "Own panel", windowList: [{ title: "\u200eChats", focused: true }],
+          elements: [{ role: "AXTextArea", name: chat ? "\u200eCompose message" : "Search", center: [5, 5], size: [9, 9] }, ...(sent.includes("press_key") ? [{ role: "AXStaticText", name: "Sent", center: [9, 9], size: [9, 9] }] : [])] });
+      }
+      if (name === "app") {
+        sent.push(`${a.action} ${a.name}`);
+        if (a.action === "focus") { const error = focus(a.name); if (error) throw new Error(error); state.front = a.name.replace("\u200e", ""); }
+        return `${a.action === "focus" ? "foreground" : "running (window not verified)"}: ${a.name}`;
+      }
+      if (a.expect_app && a.expect_app !== state.front) throw new Error(`refusing input: expected '${a.expect_app}' in the foreground, found '${state.front}'`);
+      sent.push(name); return "ok";
+    },
+  } as any, new Memory(":memory:"));
+  const server = http.createServer(async (req, res) => {
+    let b = ""; for await (const c of req) b += c;
+    prompts.push(JSON.parse(b).messages[1].content);
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(plans[Math.min(prompts.length, plans.length) - 1]) } }] }));
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const run = orch.create("Tell Sam hello");
+  orch.on("run", (r) => { if (r.state === "review") setTimeout(() => { state.front = "Own panel"; orch.approve(r.id); }, 5); }); // clicking Allow takes the keyboard
+  try { await orch.runTask(run, { kind: "openai", baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, apiKey: "x", model: "m" }, false); } finally { server.close(); }
+  return { run, sent, prompts };
+}
+const send = { actions: [{ do: "click", id: 1 }, { do: "type", text: "hello" }, { do: "key", keys: "return" }], confirm: "Send hello to Sam", expect: { visible: "Sent" } };
+
+test("an approved message is sent although approving took the keyboard and the app's name has an invisible mark", async () => {
+  const { run, sent, prompts } = await messenger([send, { done: true, evidence: "Sent", summary: "Sent." }]);
+  assert.equal(run.state, "done", run.error);
+  assert.deepEqual(sent, ["focus Pager", "click", "type_text", "press_key"], "once, after going back to the app");
+  assert.match(prompts[0], /Front app: Pager\n[\s\S]*"Chats" \(focused\)[\s\S]*"Compose message"/);
+});
+
+test("a plan of which nothing was sent may be tried again, and gives up with the reason", async () => {
+  let refusals = 1;
+  const once = await messenger([send, send, { done: true, evidence: "Sent", summary: "Sent." }], { focus: () => refusals-- > 0 ? "Could not verify app state for Pager" : undefined });
+  assert.equal(once.run.state, "done", once.run.error);
+  assert.deepEqual(once.sent.filter((x) => !/^focus/.test(x)), ["click", "type_text", "press_key"]);
+  const never = await messenger([send], { focus: () => "Could not verify app state for Pager" });
+  assert.equal(never.run.state, "failed");
+  assert.match(never.run.error!, /Could not send anything to Pager\. Could not verify app state/);
+  assert.equal(never.prompts.length, 3);
+});
+
+test("after opening an app the next look waits until it is in front", async () => {
+  const { sent, prompts } = await messenger([{ actions: [{ do: "open_app", name: "Pager" }] }, { done: true, evidence: "Compose message", summary: "Open." }], { start: "Browser" });
+  assert.deepEqual(sent, ["open Pager", "focus Pager"]);
+  assert.match(prompts[1], /Front app: Pager/);
+});

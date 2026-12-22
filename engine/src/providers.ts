@@ -7,6 +7,7 @@ import * as ocServer from "./opencode-server.ts";
 import { timed, log } from "./log.ts";
 import * as assistants from "./assistants.ts";
 import { config } from "./config.ts";
+import { fromApi, type ModelInfo } from "./models.ts";
 // Provider-independent LLM layer. Two wire formats cover every provider we target:
 // OpenAI-compatible chat completions (any provider that speaks it)
 // and Anthropic Messages. Assistants you are signed in to on this computer need no key at all.
@@ -17,10 +18,15 @@ export interface ProviderConfig {
   model: string;
   thinking?: Thinking;
 }
-/** How long to think before each step. auto: quickly, and longer when something needs care. */
-export type Thinking = "auto" | "quick" | "balanced" | "thorough";
+/** How long to think before each step. auto: quickly, and longer when something needs care. Otherwise a level of the chosen model. */
+export type Thinking = string;
 export const effortFor = (thinking: Thinking | undefined, careful: boolean): ocServer.Effort =>
-  thinking === "quick" ? "quick" : thinking === "balanced" ? "low" : thinking === "thorough" ? "high" : careful ? "low" : "quick";
+  thinking && thinking !== "auto" ? thinking : careful ? "careful" : "quick";
+/** The saved level. Earlier versions had three of their own. */
+export function readThinking(saved: unknown): Thinking {
+  const level = typeof saved === "string" && /^[\w.-]{1,40}$/.test(saved) ? saved : "auto";
+  return ({ quick: "low", balanced: "medium", thorough: "high" } as Record<string, string>)[level] ?? level;
+}
 /** Providers that use a login on this computer instead of a key and an address. */
 export const ownLogin = (kind: string): boolean => kind === "opencode" || assistants.isAssistant(kind);
 
@@ -39,22 +45,21 @@ ocServer.addVariants(PRESETS.opencode?.variants ?? {});
 export const OPENCODE_DEFAULT_MODEL = PRESETS.opencode?.model ?? "";
 
 /** Models the provider offers (GET {base}/models), so nothing is hardcoded in the app. */
-export async function listModels(cfg: ProviderConfig): Promise<string[]> {
-  if (cfg.kind === "opencode") return opencodeModels();
+export async function listModels(cfg: ProviderConfig): Promise<ModelInfo[]> {
+  if (cfg.kind === "opencode") return ocServer.modelInfo(await opencodeModels());
   if (assistants.isAssistant(cfg.kind)) return assistants.models(cfg.kind);
   if (!cfg.baseUrl) return [];
   const headers: Record<string, string> = cfg.kind === "anthropic" ? { "x-api-key": cfg.apiKey, "anthropic-version": "2023-06-01" } : { authorization: `Bearer ${cfg.apiKey}` };
-  const r = await fetch(cfg.baseUrl.replace(/\/$/, "") + "/models", { headers, signal: AbortSignal.timeout(10000) });
+  const r = await fetch(cfg.baseUrl.replace(/\/$/, "") + "/models" + (cfg.kind === "anthropic" ? "?limit=1000" : ""), { headers, signal: AbortSignal.timeout(10000) });
   if (!r.ok) throw new Error(`models ${r.status}`);
   const j: any = await r.json();
-  return (j.data ?? j.models ?? []).map((m: any) => String(m.id ?? m.name)).filter(Boolean).sort();
+  return (j.data ?? j.models ?? []).map(fromApi).filter((m: ModelInfo) => m.id).sort((a: ModelInfo, b: ModelInfo) => a.name.localeCompare(b.name));
 }
 
 /** Must not read as "you can't act": the app performs whatever the JSON asks for. */
 const JSON_ONLY = "Reply with the JSON object only, as plain text. The app reads it and carries it out.";
 const jsonOnly = (system: string) => `${system}\n\n${JSON_ONLY}`;
 
-const EFFORT: Record<ocServer.Effort, string> = { quick: "low", low: "medium", high: "high" };
 const refused = new Set<string>(); // "address|model|setting": optional settings this model does not take
 /** Optional settings make most models faster or tidier, but not every model takes them. Leave out what it refuses. */
 async function postJson(cfg: ProviderConfig, path: string, headers: Record<string, string>, body: Record<string, unknown>, optional: Record<string, unknown>, signal?: AbortSignal): Promise<any> {
@@ -85,7 +90,7 @@ export async function prepare(cfg: ProviderConfig, system: string): Promise<void
   else if (assistants.isAssistant(cfg.kind)) await assistants.prepare(cfg.kind, cfg.model, jsonOnly(system), effortFor(cfg.thinking, false));
 }
 
-export function chat(cfg: ProviderConfig, system: string, user: string, signal?: AbortSignal, imagePng?: string, effort: ocServer.Effort = "low", onSlow?: () => void): Promise<ChatResult> {
+export function chat(cfg: ProviderConfig, system: string, user: string, signal?: AbortSignal, imagePng?: string, effort: ocServer.Effort = "careful", onSlow?: () => void): Promise<ChatResult> {
   const timeout = AbortSignal.timeout(90000);
   signal = signal ? AbortSignal.any([timeout, signal]) : timeout;
   return timed("model.call", { kind: cfg.kind, model: cfg.model, effort, image: Boolean(imagePng), promptChars: system.length + user.length },
@@ -113,7 +118,7 @@ export async function hedged<T>(send: (signal: AbortSignal) => Promise<T>, after
   }
 }
 
-async function chatRaw(cfg: ProviderConfig, system: string, user: string, signal?: AbortSignal, imagePng?: string, effort: ocServer.Effort = "low"): Promise<ChatResult> {
+async function chatRaw(cfg: ProviderConfig, system: string, user: string, signal?: AbortSignal, imagePng?: string, effort: ocServer.Effort = "careful"): Promise<ChatResult> {
   const t0 = performance.now();
   if (cfg.kind === "opencode") {
     // Warm HTTP server first; fall back to one-shot CLI if the server can't start.
@@ -134,7 +139,7 @@ async function chatRaw(cfg: ProviderConfig, system: string, user: string, signal
     const j = await postJson(cfg, "/messages", { "x-api-key": cfg.apiKey, "anthropic-version": "2023-06-01" },
       { model: cfg.model, max_tokens: 16000, system, messages: [{ role: "user", content: imagePng // thinking counts towards max_tokens
         ? [{ type: "image", source: { type: "base64", media_type: ocServer.imageType(imagePng), data: imagePng } }, { type: "text", text: user }]
-        : user }] }, { output_config: { effort: EFFORT[effort] } }, signal);
+        : user }] }, { output_config: { effort: ocServer.levelOf(effort) } }, signal);
     const text = (j.content ?? []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("");
     return { text, ms: performance.now() - t0, inputTokens: j.usage?.input_tokens, outputTokens: j.usage?.output_tokens };
   }
@@ -143,7 +148,7 @@ async function chatRaw(cfg: ProviderConfig, system: string, user: string, signal
     messages: [{ role: "system", content: system }, { role: "user", content: imagePng
       ? [{ type: "text", text: user }, { type: "image_url", image_url: { url: `data:${ocServer.imageType(imagePng)};base64,${imagePng}` } }]
       : user }],
-  }, { temperature: 0, reasoning_effort: EFFORT[effort], response_format: { type: "json_object" } }, signal);
+  }, { temperature: 0, reasoning_effort: ocServer.levelOf(effort), response_format: { type: "json_object" } }, signal);
   return { text: j.choices?.[0]?.message?.content ?? "", ms: performance.now() - t0, inputTokens: j.usage?.prompt_tokens, outputTokens: j.usage?.completion_tokens };
 }
 

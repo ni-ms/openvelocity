@@ -285,6 +285,18 @@ class TargetingTest(DispatchTestCase):
         frontmost.assert_called_once()
 
     @mock.patch.object(desktop, "run")
+    def test_focus_works_for_other_scripts_and_unknown_folders(self, run):
+        self.be.bg = None
+        self.be.app_focus('Caf\u00e9 "9"')
+        self.assertEqual(run.call_args.args[0][-1], 'tell application "Caf\u00e9 \\"9\\"" to activate')
+        run.side_effect = desktop.ToolError("Can't get application")
+        with mock.patch.object(self.be, "app_list", return_value=["\u200ePager"]), mock.patch.object(self.be, "focus_window") as raised:
+            self.be.app_focus("Pager")
+            raised.assert_called_once_with("\u200ePager", "")
+            with self.assertRaises(desktop.ToolError):
+                self.be.app_focus("Missing")
+
+    @mock.patch.object(desktop, "run")
     def test_link_stays_in_the_window_in_front(self, run):
         self.bundle("Orbit Studio", ["http", "https"])
         link = "https://example.org/"

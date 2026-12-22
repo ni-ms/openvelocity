@@ -22,6 +22,16 @@ Every run that works gets a `Seat`: its own `Desktop` connection, target window 
 
 The desktop servers coordinate through file locks (`Shared` in `desktop.py`), which end with their process. A window belongs to one server. Input to the same app, the clipboard and screenshots are taken in turns, and a batch of input keeps its turn (`background hold`). With company in the same app, `input` proves that its window has the keys before typing, and waits until they are processed before the next one may change it.
 
+### Understanding speech
+
+A recognizer that does not know a name writes ordinary words that sound alike. Three things work against that. `vocabulary.ts` collects names to listen for: the user's own list, names from the conversations and the screen, and the installed apps. `ov-listen` gives them to Apple's recognizer. On macOS 26 it also lets Apple's newer recognizer read each finished sentence. That one takes no names, but mishears other things. The planner model, which already decided whether a sentence is complete and meant for the assistant, now compares both readings and returns the sentence that was probably said (`HEAR_PROMPT` in `voice.ts`). A correction that does not sound like either reading is dropped. If the model is slow or fails, the best reading is used as it is.
+
+Names from the screen are used only while recognition runs on this computer. They are never sent to a cloud speech service. `ov-listen --play file.wav` hears a recording instead of the microphone, for tests.
+
+### What changed on screen
+
+`changes.ts` treats the screen as things with a state. After each batch it pairs them with the ones before and tells the planner what is new, gone, selected, enabled or holds another value. Nothing is called new or gone when the element list was cut off. A click by coordinates is recorded with the name of what it was on. Together with `expect` (what should happen) and the second opinion (whether the request is met), this is the model of the world the planner works with.
+
 ### Verification and recovery
 
 The planner proposes an observable condition for a batch in `expect`. The engine checks it against the initial observation, then against the updated one. Navigation ends a batch so the next plan can use fresh coordinates. Keyboard and mouse calls carry the observed app name. On macOS the native helper reads the focused window and lists other windows for switching. App selection resolves bundle file names, declared display names or unique whole-word prefixes, and accepts any of these as the running name. URL dispatch can use a named app or the current app when it registers HTTP and HTTPS.

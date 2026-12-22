@@ -1,13 +1,14 @@
 // Assistants installed on this computer and signed in with your own account: Claude Code, Codex and
 // Antigravity. Each one only plans here: it gets no tools, runs in an empty folder, and is kept warm so
 // a step does not wait for it to start.
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { log } from "./log.ts";
-import { imageType, type Effort } from "./opencode-server.ts";
+import { levels, type ModelInfo } from "./models.ts";
+import { imageType, levelOf, type Effort } from "./opencode-server.ts";
 
 export type AssistantKind = "claude-code" | "codex" | "antigravity";
 export interface Answer { text: string; inputTokens?: number; outputTokens?: number }
@@ -19,8 +20,6 @@ const TOOL: Record<AssistantKind, { name: string; bin: () => string; signIn: str
   antigravity: { name: "Antigravity", bin: () => process.env.OV_ANTIGRAVITY ?? "agy", signIn: "Run agy in a terminal and sign in." },
 };
 export const isAssistant = (kind: string): kind is AssistantKind => kind in TOOL;
-
-const LEVEL: Record<Effort, string> = { quick: "low", low: "medium", high: "high" };
 
 const HOME = path.join(os.homedir(), ".openvelocity", "assistants");
 const running = new Set<ChildProcess>();
@@ -119,12 +118,12 @@ async function cancellable<T>(work: Promise<T>, signal: AbortSignal | undefined,
 
 // --- Codex: one server; every question is a thread of its own that is never saved.
 
-interface CodexModel { id: string; efforts: string[]; images: boolean; isDefault: boolean }
+interface CodexModel { id: string; name: string; efforts: { id: string; hint?: string }[]; images: boolean; isDefault: boolean }
 let codexModels: Promise<CodexModel[]> | undefined;
 function listCodex(): Promise<CodexModel[]> {
   codexModels ??= peer("codex").then((p) => p.request("model/list", {})).then((r) => (r.data ?? []).filter((m: any) => !m.hidden).map((m: any) => ({
-    id: String(m.model ?? m.id), isDefault: Boolean(m.isDefault),
-    efforts: (m.supportedReasoningEfforts ?? []).map((e: any) => String(e.reasoningEffort ?? e)), images: !m.inputModalities || m.inputModalities.includes("image"),
+    id: String(m.model ?? m.id), name: String(m.displayName ?? m.model ?? m.id), isDefault: Boolean(m.isDefault),
+    efforts: (m.supportedReasoningEfforts ?? []).map((e: any) => ({ id: String(e.reasoningEffort ?? e), hint: e.description })), images: !m.inputModalities || m.inputModalities.includes("image"),
   })));
   codexModels.catch(() => { codexModels = undefined; });
   return codexModels;
@@ -134,7 +133,7 @@ const NO_TOOLS = { mcp_servers: {}, project_doc_max_bytes: 0, web_search: "disab
 async function askCodex(q: Ask): Promise<Answer> {
   const [p, models] = await Promise.all([peer("codex"), listCodex().catch(() => [] as CodexModel[])]);
   const model = models.find((m) => (q.model ? m.id === q.model : m.isDefault));
-  const effort = !model?.efforts.length || model.efforts.includes(LEVEL[q.effort]) ? LEVEL[q.effort] : model.efforts[0];
+  const wanted = levelOf(q.effort), effort = !model?.efforts.length || model.efforts.some((e) => e.id === wanted) ? wanted : model.efforts[0].id;
   const { thread } = await p.request("thread/start", { ephemeral: true, sandbox: "read-only", approvalPolicy: "never", baseInstructions: q.system, config: NO_TOOLS, ...(q.model ? { model: q.model } : {}) });
   let text = "", usage: any, turnId = "", ended = (_: any) => {};
   const done = new Promise<any>((r) => { ended = r; });
@@ -190,7 +189,8 @@ async function cleanOld(p: Peer): Promise<void> {
   const old = sessions.filter((s: any) => s.cwd === cwd).map((s: any) => String(s.sessionId));
   if (old.length) discard(...old);
 }
-interface Session { sessionId: string; configOptions?: { id: string; options?: { value: string }[] }[] }
+interface Option { id: string; currentValue?: string; options?: { value: string; name?: string; description?: string }[] }
+interface Session { sessionId: string; configOptions?: Option[] }
 const openSession = async (p: Peer): Promise<Session> => p.request("session/new", { cwd: path.join(HOME, "antigravity"), mcpServers: [] });
 
 async function askAntigravity(q: Ask): Promise<Answer> {
@@ -203,7 +203,7 @@ async function askAntigravity(q: Ask): Promise<Answer> {
   p.listeners.add(hear);
   try {
     if (q.model) await p.request("session/set_config_option", { sessionId, configId: "model", value: q.model });
-    await p.request("session/set_config_option", { sessionId, configId: "thought_level", value: LEVEL[q.effort] })
+    await p.request("session/set_config_option", { sessionId, configId: "thought_level", value: levelOf(q.effort) })
       .catch((e) => log("assistant.effort_refused", { kind: "antigravity", error: e }, "warn"));
     const work = p.request("session/prompt", { sessionId, prompt: [{ type: "text", text: `${q.system}\n\nAnswer directly. Do not use any tools.\n\n${q.user}` }, ...(q.imagePng ? [{ type: "image", mimeType: imageType(q.imagePng), data: q.imagePng }] : [])] });
     const r = await cancellable(work, q.signal, () => p.notify("session/cancel", { sessionId }));
@@ -227,7 +227,7 @@ function closeSpares(): void { clearTimeout(idle); recent.length = 0; for (const
 
 function startClaude(q: Pick<Ask, "model" | "system" | "effort">): Spare {
   const proc = launch("claude-code", ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--safe-mode", "--strict-mcp-config", "--tools", "",
-    "--no-session-persistence", "--system-prompt", q.system, "--effort", LEVEL[q.effort], ...(q.model ? ["--model", q.model] : [])]);
+    "--no-session-persistence", "--system-prompt", q.system, "--effort", levelOf(q.effort), ...(q.model ? ["--model", q.model] : [])]);
   let notes = "";
   const spare: Spare = { proc, notes: () => notes };
   proc.stderr!.on("data", (d) => { notes = (notes + d).slice(-2000); });
@@ -293,18 +293,53 @@ export async function takesImages(kind: AssistantKind, model: string): Promise<b
   return models.find((m) => (model ? m.id === model : m.isDefault))?.images ?? true;
 }
 
-/** Models the assistant itself offers. Claude Code has no list to ask for, so its aliases for the latest models are used. */
-export async function models(kind: AssistantKind): Promise<string[]> {
+/** Claude Code tells a program that opens a session which models the account has. Nothing is asked of a model. */
+async function listClaude(): Promise<ModelInfo[]> {
+  const proc = launch("claude-code", ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--safe-mode", "--strict-mcp-config", "--tools", "", "--no-session-persistence"]);
+  let notes = "", timer: ReturnType<typeof setTimeout> | undefined;
+  proc.stderr!.on("data", (d) => { notes = (notes + d).slice(-2000); });
   try {
-    if (kind === "codex") return (await listCodex()).map((m) => m.id);
-    if (kind === "claude-code") {
-      await new Promise<void>((resolve, reject) => execFile(TOOL[kind].bin(), ["--version"], { timeout: 10_000 }, (e) => (e ? reject(e) : resolve())));
-      return ["sonnet", "opus", "haiku", "fable"];
+    const found = await new Promise<any[]>((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error("it did not list its models in time")), 15_000);
+      proc.on("error", reject);
+      proc.on("close", (code) => reject(new Error(notes || `it stopped (${code})`)));
+      createInterface({ input: proc.stdout! }).on("line", (line) => {
+        let m: any;
+        try { m = JSON.parse(line); } catch { return; }
+        if (m.type === "control_response") m.response?.response?.models ? resolve(m.response.response.models) : reject(new Error(m.response?.error ?? "it did not list its models"));
+      });
+      proc.stdin!.write(JSON.stringify({ type: "control_request", request_id: "models", request: { subtype: "initialize" } }) + "\n");
+    });
+    const standard = found.find((m) => m.value === "default")?.resolvedModel; // listed a second time under its own name
+    const list = found.filter((m) => m.value !== "default"), first = list.find((m) => m.resolvedModel === standard);
+    return list.map((m) => ({ id: String(m.value), name: String(m.displayName ?? m.value), isDefault: m === first, levels: levels(m.supportsEffort ? m.supportedEffortLevels ?? [] : []) }));
+  } finally { clearTimeout(timer); proc.kill(); }
+}
+
+/** Every model with the levels it has. Antigravity shows them for the chosen model only, so each is chosen once. */
+async function listAntigravity(): Promise<ModelInfo[]> {
+  const p = await peer("antigravity"), { sessionId, configOptions } = await openSession(p);
+  try {
+    const option = (list: Option[] | undefined, id: string) => list?.find((o) => o.id === id);
+    const model = option(configOptions, "model"), out: ModelInfo[] = [];
+    for (const m of model?.options ?? []) {
+      const now: Session = await p.request("session/set_config_option", { sessionId, configId: "model", value: m.value });
+      const offered = option(now.configOptions ?? configOptions, "thought_level")?.options ?? [];
+      out.push({ id: m.value, name: m.name ?? m.value, isDefault: m.value === model?.currentValue, levels: levels(offered.map((o) => ({ id: o.value, name: o.name, hint: o.description }))) });
     }
-    const p = await peer("antigravity"), s = await openSession(p);
-    p.request("session/close", { sessionId: s.sessionId }).catch(() => {}).finally(() => discard(s.sessionId));
-    return s.configOptions?.find((o) => o.id === "model")?.options?.map((o) => o.value) ?? [];
-  } catch (e) { throw problem(kind, e); }
+    return out;
+  } finally { p.request("session/close", { sessionId }).catch(() => {}).finally(() => discard(sessionId)); }
+}
+
+async function codexList(): Promise<ModelInfo[]> {
+  codexModels = undefined; // it may have changed since
+  return (await listCodex()).map((m) => ({ id: m.id, name: m.name, isDefault: m.isDefault, levels: levels(m.efforts) }));
+}
+
+const LIST = { "claude-code": listClaude, codex: codexList, antigravity: listAntigravity };
+/** Models the assistant itself offers to this account. */
+export async function models(kind: AssistantKind): Promise<ModelInfo[]> {
+  try { return await LIST[kind](); } catch (e) { throw problem(kind, e); }
 }
 
 /** Get ready without asking the model anything. */

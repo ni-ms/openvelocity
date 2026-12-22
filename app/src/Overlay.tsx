@@ -140,7 +140,7 @@ function DrawLayer({ onClose }: { onClose: () => void }) {
         <span className="vs" />
         {COLORS.map((c) => <button key={c} className="tb" aria-label={`Colour ${c}`} onClick={() => setColor(c)}><span className="sw" style={{ background: c, borderColor: color === c ? "#fff" : "rgba(255,255,255,.4)" }} /></button>)}
         <span className="vs" />
-        <button className="tb" aria-label="Undo" title="Undo (Cmd+Z)" onClick={() => setMarks((m) => m.slice(0, -1))}><Icon name="undo" size={18} /></button>
+        <button className="tb" aria-label="Undo" title="Undo, Cmd+Z" onClick={() => setMarks((m) => m.slice(0, -1))}><Icon name="undo" size={18} /></button>
         <button className="tb" aria-label="Clear" title="Clear" onClick={() => setMarks([])}><Icon name="close" size={18} /></button>
         <span className="vs" />
         <span className="hint" style={{ padding: "0 8px" }}>Drawing. Press Esc to stop</span>

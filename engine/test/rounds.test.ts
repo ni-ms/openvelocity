@@ -32,7 +32,7 @@ async function run(reply: (n: number, prompt: string) => object, reacts = true) 
 
 test("a long task that keeps moving is not cut off, and our windows let clicks through meanwhile", { timeout: 25_000 }, async () => {
   const { task, ways } = await run((n, p) => n <= 24 ? { actions: [{ do: "key", keys: `f${n % 12 + 1}` }, ...(n === 1 ? [{ do: "click", x: 5, y: 5 }] : [])] }
-    : { done: true, evidence: /State \d+/.exec(p)![0], summary: "All slides are done." });
+    : { done: true, evidence: /State \d+/.exec(p.split("Front app:")[1])![0], summary: "All slides are done." }); // the click before names what it was on then
   assert.equal(task.state, "done", task.error);
   assert.deepEqual(ways.slice(0, 4), ["press_key", "clear 5,5,5,5", "click", "back"], "only around the click itself");
   assert.equal(ways.filter((w) => /clear/.test(w)).length, 1, "keys do not need it");

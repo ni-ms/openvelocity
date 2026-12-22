@@ -27,6 +27,26 @@ class Access(unittest.TestCase):
             self.assertNotIn('applescript',names)
             self.assertTrue(reply['result']['isError'])
             self.assertIn('off',reply['result']['content'][0]['text'])
+    def test_app_names_as_apps_declare_them(self):
+        import io, os
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, HOME=td, USERPROFILE=td), patch.object(sys, 'argv', ['openvelocity', 'mcp']), \
+                patch.object(sys, 'stdin', io.StringIO('')), patch.dict(sys.modules):
+            sys.modules.pop('desktop', None)
+            app = runpy.run_path(str(ROOT / 'openvelocity'))
+            d, seen = app['d'], []
+            with patch.dict(app['original'], app=lambda s, a: seen.append(a['name']) or 'ok'), patch.dict(app['call'].__globals__, guard=lambda: None):
+                for name, clean in [('\u200ePager', 'Pager'), ('Yahoo!', 'Yahoo!'), ('Notes (Beta)', 'Notes (Beta)'), ('Caf\u00e9 & Bar+', 'Caf\u00e9 & Bar+'), ('\u5fae\u4fe1', '\u5fae\u4fe1')]:
+                    app['call']('app', None, {'action': 'focus', 'name': name})
+                    self.assertEqual(seen[-1], clean)
+                count = len(seen)
+                for bad in ['', '\u200e', None, 7, '-a', '\u200e-a', '/bin/sh', '../x', 'a\\b', 'a;b', 'a|b', '$(x)', 'a`b', 'a\nb', 'x' * 121]:
+                    for action in ('open', 'focus', 'quit'):
+                        with self.assertRaisesRegex(d.ToolError, 'not an application name', msg=repr(bad)):
+                            app['call']('app', None, {'action': action, 'name': bad})
+                with patch.object(d.sys, 'platform', 'linux'), self.assertRaises(d.ToolError):
+                    d.app_name('Notes (Beta)', True)
+                self.assertEqual(len(seen), count)
+
     def test_batch(self):
         import io
         with patch.object(sys,'argv',['openvelocity','mcp']),patch.object(sys,'stdin',io.StringIO('')),patch.dict(sys.modules):

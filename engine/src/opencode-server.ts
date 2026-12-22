@@ -6,6 +6,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { log } from "./log.ts";
+import { levels, type ModelInfo } from "./models.ts";
 
 export const SANDBOX = path.join(os.homedir(), ".openvelocity", "opencode-sandbox");
 export const PLANNER_DIR = path.join(SANDBOX, "planner");
@@ -39,9 +40,11 @@ let live: ChildProcess | null = null; // sync handle so the server dies with the
 process.on("exit", () => live?.kill());
 const unsupportedVariants = new Set<string>();
 const sessions = new Map<string, Promise<string>>(); // "model|variant" -> session id
-/** How long the model may think: quick for ordinary steps, low when something needs care. */
-export type Effort = "quick" | "low" | "high";
-const LEVELS: Record<Effort, string[]> = { quick: ["minimal", "low", ""], low: ["low", ""], high: ["high", "low", ""] };
+/** How long the model may think: "quick" for ordinary steps, "careful" when something needs care, or a level the model itself offers. */
+export type Effort = string;
+const LEVELS: Record<string, string[]> = { quick: ["minimal", "low", ""], careful: ["low", ""] };
+/** The level to ask other providers for. */
+export const levelOf = (effort: Effort): string => ({ quick: "low", careful: "medium" })[effort] ?? effort;
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -124,6 +127,24 @@ function session(model: string, variant: string): Promise<string> {
   return p;
 }
 
+const listed = async (): Promise<any[]> => {
+  const list = await call("/api/model?location%5Bdirectory%5D=" + encodeURIComponent(PLANNER_DIR), undefined, undefined, "GET");
+  return Array.isArray(list) ? list : [];
+};
+/** Names and thinking levels of these models. The server's list fills in, and changes, for a moment after it starts. */
+export async function modelInfo(ids: string[]): Promise<ModelInfo[]> {
+  let found = new Map<string, any>();
+  for (let i = 0; i < 20; i++) {
+    found = new Map((await listed()).map((m) => [`${m.providerID}/${m.id}`, m]));
+    if (ids.every((id) => found.has(id))) break;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return ids.map((id) => {
+    const m = found.get(id);
+    return { id, name: String(m?.name ?? id), group: id.split("/")[0], ...(Array.isArray(m?.variants) ? { levels: levels(m.variants.map((v: any) => String(v.id ?? v))) } : {}) };
+  });
+}
+
 const imageSupport = new Map<string, Promise<boolean>>();
 /** Does OpenCode list image input for this model? Unknown models are tried rather than silently downgraded. */
 export function acceptsImages(model: string): Promise<boolean> {
@@ -132,8 +153,7 @@ export function acceptsImages(model: string): Promise<boolean> {
     known = (async () => {
       const [providerID, ...rest] = model.split("/"), id = rest.join("/");
       for (let i = 0; i < 12; i++) { // the list fills in shortly after the server starts
-        const list = await call("/api/model?location%5Bdirectory%5D=" + encodeURIComponent(PLANNER_DIR), undefined, undefined, "GET");
-        const found = Array.isArray(list) && list.find((m: any) => m.providerID === providerID && m.id === id);
+        const found = (await listed()).find((m: any) => m.providerID === providerID && m.id === id);
         if (found) return !Array.isArray(found.capabilities?.input) || found.capabilities.input.includes("image");
         await new Promise((r) => setTimeout(r, 200));
       }
@@ -204,8 +224,8 @@ async function promptWithImage(model: string, variant: string, text: string, ima
 }
 
 /** One planner reply, with an optional screenshot. Does not add to any lasting session history. */
-export async function generate(model: string, prompt: string, signal?: AbortSignal, effort: Effort = "low", imagePng?: string, complete?: (text: string) => string | undefined): Promise<{ text: string; inputTokens: number; outputTokens: number }> {
-  const levels = process.env.OV_PLANNER_EFFORT ? [process.env.OV_PLANNER_EFFORT, ""] : LEVELS[effort];
+export async function generate(model: string, prompt: string, signal?: AbortSignal, effort: Effort = "careful", imagePng?: string, complete?: (text: string) => string | undefined): Promise<{ text: string; inputTokens: number; outputTokens: number }> {
+  const levels = process.env.OV_PLANNER_EFFORT ? [process.env.OV_PLANNER_EFFORT, ""] : LEVELS[effort] ?? [effort, ""];
   const request = async (v: string) => {
     signal?.throwIfAborted();
     if (imagePng) return promptWithImage(model, v, prompt, imagePng, signal, complete);

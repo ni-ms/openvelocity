@@ -315,6 +315,25 @@ def plain_name(name):
     return re.sub(r"\.app$", "", text.strip(), flags=re.I).casefold()
 
 
+def app_name(name, launch=False):
+    """An app name that is safe to pass on. Names may hold any visible character ("Yahoo!", "Notes (Beta)", other
+    scripts) and are often declared with invisible ones, which are dropped. Paths, options and shell characters are refused."""
+    text = name if isinstance(name, str) else ""
+    text = "".join(c for c in text if unicodedata.category(c) != "Cf").strip()
+    unsafe = text.startswith("-") or any(c in "/\\;|`$<>" or unicodedata.category(c) == "Cc" for c in text)
+    # Elsewhere the name is run as a command, so it has to look like a plain program name.
+    if launch and sys.platform != "darwin":
+        unsafe = unsafe or not re.fullmatch(r"\w[\w. -]*", text)
+    if not text or len(text) > 120 or unsafe:
+        raise ToolError("%r is not an application name. Use the name only, without a path or options." % text[:60])
+    return text
+
+
+def quoted(text):
+    """A string literal for AppleScript, which knows \\" and \\\\ but not \\u escapes."""
+    return json.dumps(text, ensure_ascii=False)
+
+
 class DarwinBackend(object):
     name = "darwin"
     CLICLICK = os.environ.get("CLICLICK", "/opt/homebrew/bin/cliclick")
@@ -796,8 +815,14 @@ class DarwinBackend(object):
             verify_app(name, False)
             self._work_on(self.running_name(name))
             return
-        run([self.OSASCRIPT, "-e", "tell application %s to activate" % json.dumps(name)],
-            timeout=20)
+        try:
+            run([self.OSASCRIPT, "-e", "tell application %s to activate" % quoted(name)], timeout=20)
+        except ToolError:
+            # Not known by this name to AppleScript, for example because it runs from an unusual folder.
+            running = self.running_name(name)
+            if plain_name(running) not in {plain_name(n) for n in self.app_list()}:
+                raise
+            self.focus_window(running, "")
 
     def focus_window(self, app, title, show=False):
         ax = os.path.join(BASE, "bin", "ax")
@@ -815,7 +840,7 @@ class DarwinBackend(object):
         return out.get("raised", "")
 
     def app_quit(self, name):
-        run([self.OSASCRIPT, "-e", "tell application %s to quit" % json.dumps(name)],
+        run([self.OSASCRIPT, "-e", "tell application %s to quit" % quoted(name)],
             timeout=20)
 
     def script(self, src, lang, timeout):
@@ -1389,8 +1414,8 @@ def t_open_url(_s, a):
         if not re.match(r"^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$", tld, re.I):
             raise ToolError("%r is not a real domain (the ending must be letters, like .com); fix the address" % host)
     browser = a.get("browser") or ""
-    if browser and (not isinstance(browser, str) or not re.fullmatch(r"[\w][\w. -]{0,79}", browser)):
-        raise ToolError("Expected a browser name without a path or arguments")
+    if browser:
+        browser = app_name(browser, True)
     if not browser and isinstance(BE, DarwinBackend) and a.get("context_app"):
         context = BE.resolve_app(a["context_app"])
         if BE.handles_web(context):

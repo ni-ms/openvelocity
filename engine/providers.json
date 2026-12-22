@@ -2,26 +2,26 @@
   "_comment": "Model providers shown in Settings. kind: openai (OpenAI-compatible chat completions), anthropic, opencode, or an assistant signed in on this computer (claude-code, codex, antigravity). An empty model means the assistant's own default. variants: reasoning levels a model accepts although OpenCode does not list them; the planner uses \"minimal\" for ordinary steps. Add your own entries here; a matching file at ~/.openvelocity/providers.json overrides this one.",
   "providers": {
     "opencode": {
-      "label": "OpenCode (your login)",
+      "label": "OpenCode",
       "kind": "opencode",
       "baseUrl": "",
       "model": "opencode-go/subq-savant-1.4-free",
       "variants": { "opencode-go/subq-savant-1.4-free": ["minimal"] }
     },
     "claude-code": {
-      "label": "Claude Code (your login)",
+      "label": "Claude Code",
       "kind": "claude-code",
       "baseUrl": "",
       "model": "sonnet"
     },
     "codex": {
-      "label": "OpenAI Codex (your login)",
+      "label": "OpenAI Codex",
       "kind": "codex",
       "baseUrl": "",
       "model": ""
     },
     "antigravity": {
-      "label": "Antigravity (your login)",
+      "label": "Antigravity",
       "kind": "antigravity",
       "baseUrl": "",
       "model": ""

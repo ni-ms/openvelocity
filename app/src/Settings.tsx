@@ -89,17 +89,16 @@ function Field({ id, value, set, type = "text", placeholder }: { id: string; val
 
 const modelsOf = (provider: string) => `/api/models?provider=${encodeURIComponent(provider)}`;
 interface Provider { id: string; label: string; ownLogin: boolean; model: string; hasBaseUrl: boolean }
-const THINKING = [["auto", "Automatic"], ["quick", "Quick"], ["balanced", "Balanced"], ["thorough", "Thorough"]];
-const THINKING_HINT: Record<string, string> = {
-  auto: "Quick steps, and more thought after something goes wrong.", quick: "Fastest. Can miss things on hard tasks.",
-  balanced: "Some thought before every step.", thorough: "Most careful. Every step takes longer.",
-};
+interface Level { id: string; name: string; hint?: string }
+interface Model { id: string; name: string; group?: string; isDefault?: boolean; levels?: Level[] }
+/** For providers that list their models without levels. */
+const USUAL: Level[] = [{ id: "low", name: "Low" }, { id: "medium", name: "Medium" }, { id: "high", name: "High" }];
 
 function Planner({ saved, save }: { saved: any; save: Save }) {
   const [draft, setDraft] = useState<any>(saved);
   const [providers, setProviders] = useState<Provider[]>(() => known("/api/providers") ?? []);
-  const [found, setFound] = useState<{ provider: string; models: string[]; error?: string } | null>(() => {
-    const m = known<{ models?: string[]; error?: string }>(modelsOf(saved.provider));
+  const [found, setFound] = useState<{ provider: string; models: Model[]; error?: string } | null>(() => {
+    const m = known<{ models?: Model[]; error?: string }>(modelsOf(saved.provider));
     return m ? { provider: saved.provider, models: m.models ?? [], error: m.error } : null;
   });
   const [saving, setSaving] = useState(false);
@@ -116,6 +115,16 @@ function Planner({ saved, save }: { saved: any; save: Save }) {
   const ownLogin = now?.ownLogin; // no key or address to enter, and its models can be listed before saving
   const set = (k: string) => (v: string) => setDraft((d: any) => ({ ...d, [k]: v }));
   const here = found?.provider === draft.provider ? found : null, listed = here?.models ?? [];
+  const chosen = listed.find((m) => (draft.model ? m.id === draft.model : m.isDefault));
+  const thinking = draft.thinking ?? "auto", offered = chosen?.levels ?? USUAL, level = offered.find((l) => l.id === thinking);
+  const groups = [...new Set(listed.map((m) => m.group))];
+  // Its default model is saved as "", so that it stays the default when the provider moves on to a newer one.
+  const follows = ownLogin && !now?.model ? listed.find((m) => m.isDefault)?.id : undefined;
+  const valueOf = (id: string) => (id === follows ? "" : id);
+  const pickModel = (id: string) => {
+    const next = listed.find((m) => (id ? m.id === id : m.isDefault)), has = !next?.levels || next.levels.some((l) => l.id === thinking);
+    setDraft((d: any) => ({ ...d, model: id, thinking: has ? thinking : "auto" })); // every model has its own levels
+  };
   const submit = async () => {
     setSaving(true);
     if (await save(Object.fromEntries(FIELDS.map((k) => [k, draft[k] ?? ""])))) await loadModels(draft.provider);
@@ -130,24 +139,31 @@ function Planner({ saved, save }: { saved: any; save: Save }) {
         <Row id="provider" label="Provider" wide>
           <Select id="provider" value={draft.provider} set={(provider) => {
             const next = providers.find((p) => p.id === provider);
-            setDraft({ ...draft, provider, model: next?.model ?? "", apiKey: "", baseUrl: "" });
-            if (next?.ownLogin || provider === saved.provider) void loadModels(provider);
+            setDraft({ ...draft, provider, model: next?.model ?? "", apiKey: "", baseUrl: "", thinking: "auto" });
+            void loadModels(provider);
           }}>
             {providers.length ? providers.map((p) => <option key={p.id} value={p.id}>{p.label}</option>) : <option value={draft.provider}>{draft.provider}</option>}
           </Select>
         </Row>
         <Row id="model" label="Model" hint={here?.error ? <span className="error-text">{here.error}</span> : listed.length || !here || ownLogin || !now ? undefined : "Save your key to load the list."} wide>
           {listed.length || !here ? (
-            <Select id="model" value={draft.model || ""} set={set("model")}>
-              {(ownLogin && !now?.model || !draft.model) && <option value="">{ownLogin ? "Its default model" : "Choose a model"}</option>}
-              {draft.model && !listed.includes(draft.model) && <option value={draft.model}>{draft.model}</option>}
-              {listed.map((m) => <option key={m} value={m}>{m}</option>)}
+            <Select id="model" value={valueOf(draft.model || "")} set={pickModel}>
+              {!follows && (ownLogin && !now?.model || !draft.model) && <option value="">{ownLogin ? "Default" : "Choose a model"}</option>}
+              {draft.model && !listed.some((m) => m.id === draft.model) && <option value={draft.model}>{draft.model}</option>}
+              {groups.map((g) => {
+                const own = listed.filter((m) => m.group === g).map((m) => <option key={m.id} value={valueOf(m.id)}>{m.name}</option>);
+                return groups.length > 1 ? <optgroup key={g} label={g}>{own}</optgroup> : own;
+              })}
             </Select>
-          ) : text("model", ownLogin ? "Its default model" : "Model id")}
+          ) : text("model", ownLogin ? "Default" : "Model id")}
         </Row>
-        <Row id="thinking" label="Thinking" hint={THINKING_HINT[draft.thinking ?? "auto"]} wide>
-          <Select id="thinking" value={draft.thinking ?? "auto"} set={set("thinking")}>{THINKING.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</Select>
-        </Row>
+        {offered.length > 0 && <Row id="thinking" label="Thinking" hint={thinking === "auto" ? "Quick, and longer after a step goes wrong." : level?.hint} wide>
+          <Select id="thinking" value={thinking} set={set("thinking")}>
+            <option value="auto">Automatic</option>
+            {!level && thinking !== "auto" && <option value={thinking}>{thinking}</option>}
+            {offered.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+          </Select>
+        </Row>}
         {now && !ownLogin && <Row id="apiKey" label="API key" wide>{text("apiKey", "Paste key", "password")}</Row>}
         {now && !ownLogin && <Row id="baseUrl" label="Address" hint={now?.hasBaseUrl ? "Optional" : undefined} wide>{text("baseUrl", now?.hasBaseUrl ? "Provider default" : "https://example.com/v1", "url")}</Row>}
       </div>
@@ -212,8 +228,8 @@ function Voice({ s, save }: { s: any; save: Save }) {
     <div className="group">
       <Row id="liveEngine" label="Speech recognition" wide>
         <Select id="liveEngine" value={s.liveEngine} set={(v) => save({ liveEngine: v })}>
-          <option value="apple">Apple speech (built in, no key)</option>
-          <option value="cloud">Cloud speech API</option>
+          <option value="apple">Apple</option>
+          <option value="cloud">Cloud API</option>
         </Select>
       </Row>
       {s.liveEngine === "cloud" && <>
@@ -223,6 +239,7 @@ function Voice({ s, save }: { s: any; save: Save }) {
       </>}
     </div>
     <div className="group">
+      <Row id="knownWords" label="Names to listen for" hint="Separate with commas: people, apps, sites and terms it gets wrong. Installed apps and names from your conversations are known already." wide><Field {...field("knownWords")} placeholder="Excalidraw, FFmpeg" /></Row>
       <Row id="wakeWord" label="Only act when I start with" hint="Leave empty to act on every sentence." wide><Field {...field("wakeWord")} /></Row>
       <Row id="stopWords" label="Stop words" hint="Saying one of these stops the task." wide><Field {...field("stopWords")} /></Row>
     </div>

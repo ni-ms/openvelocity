@@ -13,7 +13,7 @@ const model = process.argv[2] || preset.model, cfg: ProviderConfig = { kind: pre
 const offer = process.argv[4] === "split", all = offer ? [...splits, ...scenarios.map((s) => ({ ...s, ok: (r: any, a: any) => !r.split?.length && s.ok(r, a) }))] : scenarios;
 const parallel = Number(process.env.OV_BENCH_PARALLEL ?? 4);
 try {
-  console.log(preset.label, model || "(its default model)", "warmup (ms)", Math.round((await chat(cfg, "", "Reply with: {}", undefined, undefined, "quick")).ms));
+  console.log(preset.label, model || "default model", "warmup (ms)", Math.round((await chat(cfg, "", "Reply with: {}", undefined, undefined, "quick")).ms));
   const times: number[] = [], queue = [...all];
   let passed = 0;
   await Promise.all(Array.from({ length: parallel }, async () => {

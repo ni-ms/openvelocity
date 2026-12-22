@@ -24,6 +24,8 @@ Click the bar's text and type: that starts a new task, or steers the one that is
 
 With the mic on, just talk: a sentence starts a task, and while one is running it steers that task. Speech continues the conversation open in the panel, even after its task finished, so follow-ups keep their context. Choose **+ New task** before speaking to start a separate one: it still knows your recent tasks (`recentTasks`, default 6, within `recentTaskHours`, default 72), so "open that file" works. Speech that seems meant for someone else is not acted on, but is passed along with your next request in case it explains it. A sentence ends after `micSilenceSeconds` (default 1.5) of real silence, and nothing is sent while you are still talking. An unfinished sentence waits `waitForRestMs` (default 4000) for the rest. Switching tasks pauses unfinished desktop work and clears pending speech. All of these are in `~/.openvelocity/config.json`.
 
+It compares two readings of every sentence with the names it knows from your apps, conversations and screen, and corrects what was misheard. If it keeps getting a name wrong, add it under **Settings > Voice > Names to listen for**. On macOS 26, macOS may download its speech model for your language the first time.
+
 The bar sits in the bottom right corner. Drag it anywhere by its grip; it opens away from the nearest edge. It folds up when a task starts and stays usable: Stop, the mic and the arrow work at any time. It lets a click through only when the agent clicks exactly where it is. Using the mouse or keyboard yourself pauses the task and turns the mic off.
 
 Engine only (no Tauri): `cd engine && node src/server.ts`, then open the printed URL while `cd app && npx vite` runs.
@@ -36,7 +38,7 @@ Settings > Planner lists the providers in `engine/providers.json`. OpenCode, Cla
 
 Claude Code, Codex and Antigravity only plan: they get no tools of their own, run in an empty folder under `~/.openvelocity/assistants`, and any request of theirs for permission is refused. They are kept ready between steps. Nothing is kept in their history. Antigravity always saves a conversation, so the app deletes its own again after each reply.
 
-**Thinking** sets how long the model thinks before each step. Automatic is quick, and thinks longer after something went wrong.
+The models and the **Thinking** levels come from the provider itself, so each model shows the levels it really has. Automatic is quick, and thinks longer after a step went wrong. For an address that lists its models without levels, the usual three are offered.
 
 ## Working in the background (macOS)
 

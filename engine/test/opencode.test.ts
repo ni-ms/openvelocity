@@ -23,7 +23,7 @@ http.createServer(async (req, res) => {
     for (const delta of ['{"a"', ':1}', ' and more']) globalThis.feed.write("data: " + JSON.stringify({type:"session.text.delta",data:{sessionID:req.url.split("/")[4],delta}}) + "\\n\\n");
     return;
   }
-  if (req.url.startsWith("/api/model")) return res.end(JSON.stringify({data:[{providerID:"test",id:"model",capabilities:{input:["text","image"]}},{providerID:"test",id:"plain",capabilities:{input:["text"]}}]}));
+  if (req.url.startsWith("/api/model")) return res.end(JSON.stringify({data:[{providerID:"test",id:"model",name:"Test Model",variants:[{id:"max"},{id:"low"}],capabilities:{input:["text","image"]}},{providerID:"test",id:"plain",capabilities:{input:["text"]}}]}));
   if (req.method === "DELETE" || req.url.endsWith("/wait") || req.url.endsWith("/interrupt")) return res.writeHead(204).end();
   if (req.url.includes("/message")) return res.end(JSON.stringify({data:[{type:"idle"},{type:"assistant",content:[{type:"reasoning",text:"no"},{type:"text",text:"saw it"}]},{type:"user"}]}));
   const body = JSON.parse(data);
@@ -42,6 +42,7 @@ http.createServer(async (req, res) => {
     assert.ok(!calls().some(c => c.includes("generate")), "no generation on startup");
     for (let i = 0; i < 2; i++) assert.equal((await oc.generate("test/model", "ping")).text, "ok");
     assert.equal(calls().filter(s => s.includes("/low/")).length, 1);
+    assert.deepEqual(await oc.modelInfo(["test/model", "test/plain"]), [{ id: "test/model", name: "Test Model", group: "test", levels: [{ id: "low", name: "Low" }, { id: "max", name: "Max" }] }, { id: "test/plain", name: "test/plain", group: "test" }]);
     // A screenshot reaches the model, and its session is deleted afterwards.
     assert.equal(await oc.acceptsImages("test/model"), true);
     assert.equal(await oc.acceptsImages("test/plain"), false);

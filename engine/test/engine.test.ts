@@ -554,7 +554,7 @@ test("thinking: every round is recorded for the chat's Thinking dropdown, and dr
   assert.equal(run.thoughts?.length, 2);
   assert.equal(run.thoughts![0].say, "Drawing a triangle");
   assert.deepEqual(run.thoughts![0].assumptions, ["Any colour is fine"]);
-  assert.deepEqual(run.thoughts![0].plan, ["Trace 1 pointer path(s)"]);
+  assert.deepEqual(run.thoughts![0].plan, ["Trace 1 pointer path"]);
   assert.deepEqual(run.thoughts![1].plan, ["Finish"]);
 });
 
