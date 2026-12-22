@@ -1,0 +1,58 @@
+# OpenVelocity
+
+Fast, cloud-brained computer use. Tauri desktop app + TypeScript engine (SQLite) + Desktop MCP fork for native control. Architecture: docs/ARCHITECTURE.md.
+
+## Run the app (macOS)
+
+    ./dev.sh
+
+Needs Node.js 22.6+, Rust, Xcode Command Line Tools, Homebrew for cliclick and the opencode CLI (logged in). `./dev.sh` serves the optimised UI; `./dev.sh --hot` reloads it while you edit. The launcher runs setup-mac.sh if desktop helpers are missing or the native reader changed. Requests are planned by OpenCode Go's SubQ Savant (`opencode-go/subq-savant-1.4-free`) by default; change it in the panel -> Settings.
+
+It works with the apps you already have open, your own browser included, through the accessibility tree and the real mouse and keyboard. Turn on Desktop access in the panel's Settings, and allow Accessibility and Screen Recording for the app that starts it (the terminal, when you use `./dev.sh`).
+
+Press Option+Space or expand the pill to read the full reply. Open **Worked for** in a task to see each round, and open a round for its chain of thought: what it looked at, how it decided, what it did and how it checked, with the time each part took and the reason when one was slow. A diagonal arrow marks input sent without a verified result. **All tasks** reopens saved conversations. Press Option+D to annotate the screen.
+
+With the mic on, every sentence is a request. Speech continues the conversation open in the panel, even after its task finished, so follow-ups keep their context. Choose **+ New task** before speaking to start a separate one: it still knows your recent tasks (`recentTasks`, default 6, within `recentTaskHours`, default 72), so "open that file" works. Speech that seems meant for someone else is not acted on, but is passed along with your next request in case it explains it. A sentence ends after `micSilenceSeconds` (default 1.5) of real silence, and nothing is sent while you are still talking. An unfinished sentence waits `waitForRestMs` (default 4000) for the rest. Switching tasks pauses unfinished desktop work and clears pending speech. All of these are in `~/.openvelocity/config.json`.
+
+The bar sits in the bottom right corner. Drag it anywhere by its grip; it opens away from the nearest edge. It folds up when a task starts and lets clicks through while the task works. Move the mouse to pause the task and use the bar again.
+
+Engine only (no Tauri): `cd engine && node src/server.ts`, then open the printed URL while `cd app && npx vite` runs.
+
+Run `npm test` in both `engine/` and `app/`. Run `python3 -m unittest discover -s tests` from the repository root with Pillow installed for the Windows image tests.
+
+## Planner and diagnostics
+
+The app keeps an OpenCode server and session ready without requesting a generation on startup. It creates a planner profile in `~/.openvelocity/opencode-sandbox/planner/opencode.jsonc` on first use. Its tool permissions are set to deny. The engine handles desktop actions and invokes web research separately. Existing planner files are preserved. Tested with OpenCode v2.4.2. Each round sends a fresh screenshot of the display being worked on to the selected model, if that model accepts images (OpenCode reports this per model). OpenCode screenshots use a one-off session that is deleted after the reply. Before reporting success on a multi-step task, a second, skeptical model call compares a fresh screenshot with the request. If something is missing, the agent continues; if doubts remain after two attempts, it says so. Web lookups run in the background alongside on-screen actions. The agent is told never to solve CAPTCHAs: it uses another source or asks you. OpenVelocity's own windows are left out of these screenshots, and clicks pass through them while it acts. Set `screenshotWidth` in `~/.openvelocity/config.json` to change the width (default 1280) or to 0 to send none. Element positions are converted to the screenshot's pixels, so the model works in one coordinate system. If OpenCode takes longer than `hedgeMs` (default 9000, 0 = off), the engine sends the same request again in parallel and uses the first answer; this can use extra quota. Each round shows whether a screenshot was sent.
+
+The agent can answer from the current screen without navigation. After a batch changes the UI, the engine checks the foreground app, control text or state, or a requested screen region. If the planner omitted a check, it must quote newly observed UI text, or describe the result in a screenshot that changed since the action, to finish. The engine looks again after a delay when the result is missing. It asks the planner to adjust the approach and stops repeated stalled plans. After Return or opening a link it waits for the new view, up to `loadMs`. On macOS, input goes through the native helper `native/input.swift`; cliclick is the fallback and handles media keys. Defaults in `~/.openvelocity/config.json` include `settleMs` (220), `loadMs` (2500), `verifyPushbacks` (2) `stuckRounds` (8 rounds in a row without any change on screen) and `maxRounds` (60 per request).
+
+For persistent pointer paths the engine checks the first path before continuing. It checks remaining paths together. These checks and region checks compare temporary main-display screenshots locally. They require Screen Recording access. Pixel changes show where something changed. Only a model that actually receives the image can assess its appearance.
+
+On macOS, using the mouse or keyboard during a task pauses it until you press Resume or type a new instruction. Pressing Esc twice stops it. The watcher (`native/input.swift --watch`) reports only the kind of input, never keys or positions. Apps listed in Settings under "must never use" are not read, captured or controlled while in front.
+
+Review mode gates the first batch of each request. Later approvals depend on the model flagging consequences. A new instruction cancels pending planning and skips remaining steps after the current action.
+
+From `engine/`, run `node benchmark.ts` or `node benchmark.ts provider/model` to measure planning only. This uses one warm-up and three real model calls against a synthetic screen. Usage limits or charges depend on the model. It never executes the returned actions.
+
+Set `contextChars` in `~/.openvelocity/config.json` to tune the separate character budgets for older conversation and action history (default 6000 each). Original and latest requests remain available. The app stores conversations, action history and settings in `~/.openvelocity/openvelocity.db`. New engine logs in `~/.openvelocity/logs/` retain timings, counts and check outcomes by default. Turn them off with **Keep logs** in Settings > Logs, or with `OV_LOG=off`. `OV_LOG=trace` includes sensitive screen text, prompts and inputs. The engine saves no screenshot images in either location. Existing logs are preserved.
+
+## Desktop MCP server (CLIs)
+
+Cloud-client desktop control over MCP stdio. This first version uses the installed CLI's cloud model. It runs no model, OCR engine or network listener. Desktop control itself runs locally.
+
+## Use on this Mac
+
+1. In Terminal run `openvelocity status`. For input, allow the responsible host under System Settings -> Privacy & Security -> Accessibility. Screen & System Audio Recording controls screenshots. macOS may also ask to automate System Events. Restart the host after permission changes.
+2. Run `openvelocity start` to allow desktop calls from **all registered clients** for one hour. Close untrusted sessions first. This switch is a convenience, not an OS security boundary. A shell with your user privileges can also change it.
+3. Run `openvelocity chat` for OpenCode Mini. It reads the OpenCode preset from `~/.openvelocity/providers.json` or the bundled provider list. Set `OV_CHAT_MODEL` to override it. Other clients use their own selected models and billing.
+4. Run `openvelocity stop` to reject new actions. It checks between batch steps, not during an in-flight command. It does not close apps or revoke a client's other tools.
+
+Screenshots include the selected display. Cloud clients can send screenshots, typed text and app names to their provider. Close sensitive windows. Foreground automation shares your real pointer. Use batch only for predictable actions in one foreground app. It checks focus before each step and has no rollback. Verify results separately. Launch verification checks process names on Mac and window titles on X11, not document readiness.
+
+## Files and maintenance
+
+The installed copy in ~/.local/share/openvelocity is independent of this source tree. Rebuild via ./install.sh then restart clients. The command is ~/.local/bin/openvelocity. Mac requires Python 3.9+, Command Line Tools and Homebrew cliclick. Linux X11 requires xdotool, xrandr, wmctrl and ImageMagick commands. Run python3 -m unittest discover -s tests -v.
+
+To register manually, add a local stdio MCP server named openvelocity with the absolute installed command and argument mcp. ./uninstall.sh removes this Mac's registrations and executable. It retains source, Homebrew cliclick and ~/.openvelocity/opencode-before.jsonc. Remove cliclick with brew uninstall cliclick only if nothing else uses it. Revoke OS permissions manually if no longer needed.
+
+Based on pocharlies-org/desktop-mcp 8a0e0cba3ff47b16c2693de378ec6b28e56f6dd3. Unmodified snapshot and MIT license under vendor. Do not run the upstream installer. Use the openvelocity entry point for access checks.

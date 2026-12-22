@@ -1,0 +1,10 @@
+build/
+__pycache__/
+*.pyc
+.DS_Store
+.venv/
+node_modules/
+app/dist/
+app/src-tauri/target/
+*.tmp.ts
+engine/bin/

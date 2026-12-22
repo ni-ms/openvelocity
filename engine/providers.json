@@ -1,0 +1,41 @@
+{
+  "_comment": "Model providers shown in Settings. kind: openai (OpenAI-compatible chat completions), anthropic, or opencode. Add your own entries here; a matching file at ~/.openvelocity/providers.json overrides this one.",
+  "providers": {
+    "opencode": {
+      "label": "OpenCode (uses your opencode login)",
+      "kind": "opencode",
+      "baseUrl": "",
+      "model": "opencode-go/subq-savant-1.4-free"
+    },
+    "openrouter": {
+      "label": "OpenRouter",
+      "kind": "openai",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "model": ""
+    },
+    "anthropic": {
+      "label": "Anthropic",
+      "kind": "anthropic",
+      "baseUrl": "https://api.anthropic.com/v1",
+      "model": ""
+    },
+    "openai": {
+      "label": "OpenAI",
+      "kind": "openai",
+      "baseUrl": "https://api.openai.com/v1",
+      "model": ""
+    },
+    "gemini": {
+      "label": "Gemini",
+      "kind": "openai",
+      "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "model": ""
+    },
+    "custom": {
+      "label": "Custom OpenAI-compatible",
+      "kind": "openai",
+      "baseUrl": "",
+      "model": ""
+    }
+  }
+}

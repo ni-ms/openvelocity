@@ -1,0 +1,23 @@
+{
+  "name": "openvelocity-engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "OpenVelocity orchestration engine (TypeScript, Node >= 22.6 type stripping)",
+  "scripts": {
+    "start": "node src/server.ts",
+    "test": "OV_LOG=off node --test --test-timeout=30000 test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "benchmark": "OV_LOG=off node benchmark.ts"
+  },
+  "dependencies": {
+    "pngjs": "^7.0.0",
+    "ws": "8.18.3"
+  },
+  "devDependencies": {
+    "@types/node": "24.0.0",
+    "@types/pngjs": "^6.0.5",
+    "@types/ws": "8.18.1",
+    "typescript": "5.9.3"
+  }
+}

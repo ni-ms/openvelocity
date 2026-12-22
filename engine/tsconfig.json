@@ -1,0 +1,3 @@
+{ "compilerOptions": { "target": "es2023", "module": "nodenext", "moduleResolution": "nodenext", "strict": true, "noEmit": true,
+  "allowImportingTsExtensions": true, "erasableSyntaxOnly": true, "verbatimModuleSyntax": false, "skipLibCheck": true, "lib": ["es2023", "dom", "dom.iterable"], "types": ["node"] },
+  "include": ["src", "test", "benchmark.ts", "scenarios.ts"] }

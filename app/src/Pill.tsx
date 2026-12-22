@@ -1,0 +1,272 @@
+// The small always-on-top bar (Option+Space) that expands into the panel, out of the corner it sits in.
+// It folds up whenever a task starts working, so it never covers what is being done. Two levels:
+// All tasks, and one task (or a new one) inside it. Back always goes up a level. Settings sit beside
+// both, behind the gear in the bar.
+import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { api, onTauriEvent, post, share, startDrag, stream, tauri, until, type LiveState, type Run, type Session } from "./api";
+import { doing } from "./ChainOfThought";
+import Icon, { Grip, Logo } from "./Icon";
+import Settings from "./Settings";
+import { BUSY, Thread } from "./Thread";
+import "./panel.css";
+
+type View = "task" | "tasks" | "settings";
+const REPLY_SHOWN_MS = 5 * 60_000;
+const WIDTH = { bar: 380, panel: 480 };
+interface Anchor { up: boolean; right: boolean }
+
+// The window grows with the panel, so the limit comes from the screen, not from the window.
+document.documentElement.style.setProperty("--room", `${Math.max(320, screen.availHeight - 120)}px`);
+
+export default function Pill() {
+  const [runs, setRuns] = useState<Record<string, Run>>({});
+  const [live, setLive] = useState<LiveState | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const [view, setView] = useState<View>("task");
+  const [err, setErr] = useState("");
+  const [switching, setSwitching] = useState(false);
+  const [anchor, setAnchor] = useState<Anchor>({ up: true, right: true });
+  const root = useRef<HTMLDivElement>(null);
+  const before = useRef<View>("task"); // where Settings goes back to
+
+  const session = selected ? runs[selected] : undefined;
+  const active = session && BUSY.has(session.state) ? session : undefined;
+  const keep = useCallback((run: Run) => setRuns((p) => {
+    const next = share(p[run.id], run);
+    return next === p[run.id] ? p : { ...p, [run.id]: next };
+  }), []);
+
+  useEffect(() => until(stream(["run", "selection", "live", "make-way"], (m) => {
+    if (m.type === "run") keep(m.run);
+    else if (m.type === "selection") setSelected(m.id);
+    else if (m.type === "live") setLive((p) => share(p, m.live));
+    else if (m.type === "make-way") return tauri("make_way", { on: m.on });
+  }, () => { void tauri("make_way", { on: false }); })), [keep]); // never stay untouchable if the engine is gone
+  useEffect(() => until(onTauriEvent("ov://toggle-panel", () => { setView("task"); setOpen((o) => !o); })), []);
+  useEffect(() => {
+    if (!open) return;
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) setOpen(false); };
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, [open]);
+
+  // Size the window to the content, once per frame and only when it really changed. The bar stays at the
+  // edge of the screen it is nearest to, and the panel opens away from it.
+  const width = open ? WIDTH.panel : WIDTH.bar;
+  useEffect(() => {
+    const el = root.current; if (!el) return;
+    let frame = 0, sent = 0, moved: ReturnType<typeof setTimeout> | undefined;
+    const fit = async (again = false) => {
+      frame = 0;
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      if (h === sent && !again) return;
+      sent = h;
+      const to = await tauri<Anchor>("fit_pill", { w: width, h });
+      if (to) setAnchor((p) => share(p, to));
+    };
+    const ro = new ResizeObserver(() => { frame ||= requestAnimationFrame(() => void fit()); });
+    ro.observe(el);
+    // Dragged somewhere else: the nearest edge may be another one now.
+    const off = until(onTauriEvent("tauri://move", () => { clearTimeout(moved); moved = setTimeout(() => void fit(true), 250); }));
+    return () => { ro.disconnect(); cancelAnimationFrame(frame); clearTimeout(moved); off(); };
+  }, [width]);
+
+  // Out of the way as soon as work starts, and back when a plan needs your approval.
+  const working = active?.state === "planning" || active?.state === "running", approving = active?.state === "review";
+  useEffect(() => { if (working) setOpen(false); }, [working]);
+  useEffect(() => { if (approving) { setView("task"); setOpen(true); } }, [approving]);
+
+  const openSession = useCallback(async (id: string | null) => {
+    setSwitching(true); setErr("");
+    try {
+      const run = await post<Run | null>("/api/selection", { id });
+      if (run) keep(run);
+      setSelected(id);
+    } catch (e: any) { setErr(e.message); }
+    setView("task"); setOpen(true); setSwitching(false);
+  }, [keep]);
+
+  const send = useCallback(async (text: string, review: boolean) => {
+    setErr(""); setSwitching(true);
+    try {
+      // While it works, this redirects the running task; otherwise it continues the task.
+      const run = await post<Run>(selected ? `/api/runs/${selected}/continue` : "/api/run", { text, review });
+      keep(run); setSelected(run.id);
+      return true;
+    } catch (e: any) { setErr(e.message); return false; }
+    finally { setSwitching(false); }
+  }, [selected, keep]);
+
+  const newTask = <button className="gbtn" disabled={switching} onClick={() => openSession(null)}><Icon name="plus" />New task</button>;
+  const back = useCallback(() => setView(before.current), []);
+  const toggleSettings = () => {
+    if (open && view === "settings") { back(); return; }
+    before.current = open ? view : "task";
+    setView("settings"); setOpen(true);
+  };
+
+  return (
+    <div className="pill-win" ref={root} data-up={anchor.up || undefined} data-right={anchor.right || undefined} style={{ width }}>
+      <Bar live={live} session={session} active={active} open={open} up={anchor.up} settings={open && view === "settings"} toggleSettings={toggleSettings}
+        toggle={() => { setView("task"); setOpen(!open); }} />
+      {open && (
+        <main className="panel" data-view={view}>
+          {view === "settings" ? <Settings onBack={back} />
+            : view === "tasks" ? (<>
+              <div className="head">
+                <h1>All tasks</h1>{newTask}
+              </div>
+              <TaskList onOpen={openSession} current={selected} />
+            </>) : (<>
+              <div className="head">
+                <button className="gbtn plain square" aria-label="All tasks" title="All tasks" onClick={() => setView("tasks")}><Icon name="chevron" point="left" /></button>
+                <h1 title={session?.request}>{session?.request ?? "New task"}</h1>
+                {session && newTask}
+              </div>
+              {session && <Thread key={`thread-${session.id}`} run={session} />}
+              <Composer key={`composer-${selected}`} state={session?.state} disabled={switching} send={send} />
+              {err && <div className="error-text" role="alert">{err}</div>}
+            </>)}
+        </main>
+      )}
+    </div>
+  );
+}
+
+/** Runs its own clock, so a ticking second never redraws the rest of the panel. */
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
+  const s = Math.max(0, Math.round((now - since) / 1000));
+  return <span className="num">{Math.floor(s / 60)}:{String(s % 60).padStart(2, "0")}</span>;
+}
+
+/** The latest reply stays on the bar for a while. */
+function useRecentReply(session?: Run) {
+  const reply = session?.messages.findLast((m) => m.role === "agent");
+  const [gone, setGone] = useState(0);
+  useEffect(() => {
+    if (!reply) return;
+    const t = setTimeout(() => setGone(reply.t), Math.max(0, reply.t + REPLY_SHOWN_MS - Date.now()));
+    return () => clearTimeout(t);
+  }, [reply?.t]);
+  return reply && reply.t !== gone ? reply : undefined;
+}
+
+function Bar({ live, session, active, open, up, settings, toggle, toggleSettings }: { live: LiveState | null; session?: Run; active?: Run; open: boolean; up: boolean; settings: boolean; toggle: () => void; toggleSettings: () => void }) {
+  const reply = useRecentReply(session);
+  const step = active?.steps.find((s) => s.state === "running" || s.state === "blocked") ?? active?.steps.findLast((s) => s.state === "done");
+  const heard = live?.on && live.partial && live.partial !== "..." ? live.partial : "";
+  const waiting = active?.state === "review" || active?.state === "paused";
+  let mark = <Logo />, text = "Ask OpenVelocity", tone = "dim";
+  if (live?.error) { mark = <span className="mark bad"><Icon name="alert" /></span>; text = live.error; tone = "bad"; }
+  else if (heard) { text = active ? `Hearing: "${heard}"` : heard; tone = ""; }
+  else if (active) {
+    text = active.state === "paused" ? "Paused, you have control" : active.state === "review" ? "Check the next steps" : active.state === "planning" ? doing(active.now) : step?.label ?? "Working";
+    tone = "";
+  } else if (session?.state === "asking") { mark = <span className="mark wait"><Icon name="alert" /></span>; text = session.messages.at(-1)?.text || "Needs your answer"; tone = "wait asks"; }
+  else if (live?.on && !reply) text = live.heard ? `Heard: "${live.heard}"` : live.ready ? "Listening" : "Starting mic";
+  else if (reply) {
+    const kind = reply.kind === "error" ? "bad" : reply.kind === "correction" ? "wait" : "good";
+    mark = <span className={`mark ${kind}`}><Icon name={kind === "good" ? "check" : "alert"} /></span>;
+    text = reply.text || reply.card?.title || "Done"; tone = "";
+  }
+  if (active && !live?.error) mark = <span className={waiting ? "mark wait" : "mark"}><span className="live-dot" /></span>;
+
+  // Stop means stop everything: the task and the always-on mic.
+  const stop = () => {
+    if (active) void post(`/api/runs/${active.id}/stop`);
+    if (live?.on) void post("/api/live", { on: false });
+  };
+  const draw = async () => { await tauri("set_overlay_interactive", { on: true }); (await import("@tauri-apps/api/event")).emit("ov://draw"); };
+  const talking = Boolean(live?.on);
+  return (
+    <div className="pill-bar">
+      <Grip onMouseDown={startDrag} />
+      {mark}
+      <button className={`bar-text ${tone}`} aria-expanded={open} title={active || session ? text : "Open (Option+Space)"} onClick={toggle}><span>{text}</span></button>
+      {active && open && <Elapsed since={active.startedAt} />}
+      {active?.state === "paused" && <button className="gbtn solid" onClick={() => post(`/api/runs/${active.id}/resume`)}>Resume</button>}
+      {active && <button className="gbtn" title="Stop (or press Esc twice)" onClick={stop}>Stop</button>}
+      <button className={`gbtn square${talking ? " rec" : ""}`} aria-pressed={talking} aria-label="Listen to me"
+        title={talking ? 'Listening. Say "stop" to stop a task. Click to turn the mic off.' : "Keep the mic on. Every sentence is a request."}
+        onClick={() => post("/api/live", { on: !talking })}><Icon name="mic" />{talking && live?.ready && <span className="mic-pulse" />}</button>
+      {open && !active && <button className="gbtn square" aria-label="Draw on screen" title="Draw on screen (Option+D)" onClick={draw}><Icon name="pen" /></button>}
+      {open && <button className="gbtn square" aria-pressed={settings} aria-label="Settings" title={settings ? "Close settings" : "Settings"} onClick={toggleSettings}><Icon name="settings" size={20} /></button>}
+      <button className="gbtn square" aria-label={open ? "Collapse" : "Expand"} aria-expanded={open} onClick={toggle}><Icon name="chevron" point={open === up ? "down" : "up"} /></button>
+    </div>
+  );
+}
+
+let dryRun = false; // kept while the app runs, across tasks
+
+/** Typing only redraws this box, never the conversation above it. */
+const Composer = memo(function Composer({ state, disabled, send }: { state?: string; disabled: boolean; send: (text: string, review: boolean) => Promise<boolean> }) {
+  const [text, setText] = useState("");
+  const [dry, setDry] = useState(dryRun);
+  const box = useRef<HTMLTextAreaElement>(null);
+  // Only take the keyboard when the person opens the panel, not when a spoken request switches tasks.
+  useEffect(() => {
+    const focus = () => box.current?.focus();
+    if (document.hasFocus()) focus();
+    window.addEventListener("focus", focus); // the shortcut can open the panel just before the window gets the keyboard
+    return () => window.removeEventListener("focus", focus);
+  }, []);
+  useEffect(() => { const el = box.current; if (el) { el.style.height = "auto"; el.style.height = `${el.scrollHeight}px`; } }, [text]);
+  const busy = Boolean(state && BUSY.has(state));
+  const submit = async () => {
+    const t = text.trim();
+    if (!t || disabled) return;
+    if (await send(t, dry)) setText("");
+  };
+  const mode = (on: boolean) => { dryRun = on; setDry(on); };
+  return (
+    <form className="composer" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+      <div className="ask">
+        <textarea ref={box} rows={1} aria-label={state ? "Reply" : "Request"} value={text} onChange={(e) => setText(e.target.value)}
+          placeholder={!state ? "What should I do?" : busy ? "Change what it is doing" : state === "asking" ? "Answer the question" : "Reply or ask for something else"}
+          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }} />
+        <button className="gbtn solid" type="submit" disabled={disabled || !text.trim()}>{state ? (busy ? "Redirect" : "Send") : dry ? "Plan" : "Run"}</button>
+      </div>
+      <div className="composer-foot">
+        <div className="seg" role="group" aria-label="Mode">
+          <button type="button" aria-pressed={!dry} onClick={() => mode(false)}>Act</button>
+          <button type="button" aria-pressed={dry} onClick={() => mode(true)}>Dry run</button>
+        </div>
+        <span className="hint">{dry ? "You approve the plan before it runs." : "Plans, then does it."}</span>
+        <span className="hint keys"><span className="kb">Esc Esc</span> stops it</span>
+      </div>
+    </form>
+  );
+});
+
+const STATE: Record<string, [string, string]> = { planning: ["Working", ""], running: ["Working", ""], review: ["Waiting for you", "wait"], paused: ["Paused", "wait"], asking: ["Needs your answer", "wait"], done: ["Done", "good"], failed: ["Failed", "bad"], stopped: ["Stopped", "dim"] };
+
+function TaskList({ onOpen, current }: { onOpen: (id: string) => void; current: string | null }) {
+  const [list, setList] = useState<Session[] | null>(null);
+  const [err, setErr] = useState("");
+  useEffect(() => { api<Session[]>("/api/sessions").then(setList, (e) => setErr(e.message)); }, []);
+  if (err) return <div className="error-text" role="alert">{err}</div>;
+  if (!list) return <div className="empty">Loading</div>;
+  if (!list.length) return <div className="empty">No tasks yet. Start one with New task.</div>;
+  return (
+    <div className="tasks">
+      {list.map((s) => {
+        const [word, tone] = STATE[s.state] ?? [s.state, "dim"];
+        return (
+          <button key={s.id} className="task" aria-current={s.id === current || undefined} onClick={() => onOpen(s.id)}>
+            <span className={`mark ${tone}`}>{BUSY.has(s.state) ? <span className="live-dot" /> : <Icon name={tone === "good" ? "check" : tone === "dim" ? "circle" : "alert"} />}</span>
+            <span className="task-text"><span className="title">{s.request}</span>{s.last && s.last !== s.request && <span className="hint">{s.last}</span>}</span>
+            <span className="hint">{word}, {ago(s.at)}</span>
+            <Icon name="chevron" />
+          </button>);
+      })}
+    </div>
+  );
+}
+
+function ago(t: number): string {
+  const ms = Date.now() - t;
+  return ms < 60_000 ? "now" : ms < 3_600_000 ? `${Math.round(ms / 60_000)} min ago` : ms < 86_400_000 ? `${Math.round(ms / 3_600_000)} h ago` : `${Math.round(ms / 86_400_000)} d ago`;
+}

@@ -1,0 +1,124 @@
+/* The bar and the panel under it. Solid surfaces: web blur cannot see the desktop behind a window, it only costs time. */
+.pill-win { position: fixed; top: 0; left: 0; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+.pill-win[data-up] { top: auto; bottom: 0; flex-direction: column-reverse; } /* the bar keeps its place and the panel opens above it */
+.pill-win[data-right] { left: auto; right: 0; }
+.pill-bar { flex: none; min-height: 44px; display: flex; align-items: center; gap: 8px; padding: 0 5px 0 6px; border-radius: 22px; background: var(--surface); border: 1px solid var(--line); box-shadow: 0 2px 6px rgba(0, 0, 0, .28); }
+.bar-text { flex: 1; min-width: 0; align-self: stretch; padding: 0; border: 0; background: none; font-size: 13px; line-height: 17px; text-align: left; }
+.bar-text > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.bar-text.asks { padding: 5px 0; }
+.bar-text.asks > span { -webkit-line-clamp: 5; }
+.message.user > .hint { max-width: 85%; text-align: right; }
+.mark { flex: none; display: grid; place-items: center; width: 16px; height: 18px; }
+.mic-pulse { position: absolute; inset: -3px; border-radius: 999px; border: 2px solid var(--rec); animation: pulse 1.4s ease-out infinite; pointer-events: none; }
+
+.panel { display: flex; flex-direction: column; max-height: min(620px, var(--room, 620px)); overflow: hidden; background: var(--surface); border: 1px solid var(--line); border-radius: 18px; box-shadow: 0 2px 6px rgba(0, 0, 0, .28); }
+.panel[data-view=settings] { height: 500px; } /* one height for every tab, so nothing jumps */
+.head { flex: none; display: flex; align-items: center; gap: 8px; padding: 12px; }
+.head h1 { flex: 1; min-width: 0; padding-left: 4px; font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Conversation */
+.thread { flex: 0 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 16px 14px; display: flex; flex-direction: column; gap: 10px; overflow-wrap: anywhere; }
+.message { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; font-size: 14px; }
+.message.user { align-items: flex-end; font-size: 13px; }
+.bubble { white-space: pre-wrap; padding: 0 2px; }
+.user .bubble { max-width: 85%; padding: 7px 11px; border-radius: 12px; background: var(--pressed); }
+.bubble[data-kind=question], .bubble[data-kind=correction] { color: var(--wait); }
+.bubble[data-kind=error] { color: var(--bad); }
+.status { display: flex; align-items: center; gap: 10px; color: var(--dim); padding: 0 2px; }
+.actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.ask-first { flex: 1; color: var(--wait); }
+
+.title { flex: 1; min-width: 0; font-weight: 500; }
+details > summary { list-style: none; cursor: pointer; }
+summary::-webkit-details-marker { display: none; }
+summary .icon-chevron { transition: transform .15s var(--ease-out); color: var(--dim); }
+details[open] > summary > .icon-chevron { transform: rotate(90deg); }
+.work { flex: none; border: 1px solid var(--line); border-radius: 12px; background: rgba(255, 255, 255, .035); }
+.work > summary { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 7px 14px; border-radius: 12px; }
+.work > summary:hover { background: var(--hover); }
+.rounds { padding: 0 6px 6px; }
+.round { position: relative; content-visibility: auto; contain-intrinsic-size: auto 36px; }
+.round:not(:last-child, [open])::before { content: ""; position: absolute; left: 15px; top: 28px; bottom: -8px; width: 1px; background: var(--line); }
+.round > summary { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px 8px; border-radius: 8px; }
+.round > summary:hover { background: var(--hover); }
+.round > summary .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.round[open] > summary .title { white-space: normal; }
+/* Chain of thought: icon, line, label with time, then the details */
+.chain { padding: 2px 8px 10px 34px; }
+.chain.live { padding: 4px 8px 6px; }
+.chain-step { position: relative; display: flex; gap: 10px; padding-bottom: 10px; }
+.chain-step:last-child { padding-bottom: 0; }
+.chain-step:not(:last-child)::before { content: ""; position: absolute; left: 7.5px; top: 21px; bottom: -1px; width: 1px; background: var(--line); }
+.chain-icon { flex: none; padding-top: 1px; color: var(--dim); }
+.chain-body { flex: 1; min-width: 0; display: grid; gap: 5px; color: var(--dim); font-size: 12.5px; }
+.chain-label { display: flex; gap: 8px; color: var(--text); font-size: 13px; }
+.chain-label > :first-child { flex: 1; min-width: 0; }
+.chain-body ul { margin: 2px 0 0; padding-left: 12px; list-style-type: "- "; }
+.chain-body .step:not(.waiting, .skipped) { color: var(--text); }
+.chain-step[data-active] .chain-icon { color: var(--accent); }
+.why { color: var(--text); }
+.num.wait { color: var(--wait); }
+.sources { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
+.sources > span { padding: 1px 8px; border-radius: 10px; background: rgba(255, 255, 255, .09); color: var(--dim); font-size: 12px; }
+.title > .hint { display: block; font-weight: 400; white-space: normal; }
+.step { display: flex; align-items: flex-start; gap: 8px; }
+.step > span:nth-child(2) { flex: 1; min-width: 0; }
+.step.waiting, .step.skipped { color: var(--dim); }
+.step.running { font-weight: 500; }
+
+.composer { flex: none; display: grid; gap: 10px; padding: 10px 12px 12px; }
+.thread + .composer { border-top: 1px solid var(--line); }
+.composer-foot { display: flex; align-items: center; gap: 10px; }
+.keys { margin-left: auto; white-space: nowrap; }
+.seg { flex: none; display: inline-flex; padding: 3px; border-radius: 10px; background: rgba(255, 255, 255, .06); border: 1px solid var(--line); }
+.seg button { height: 26px; padding: 0 11px; border: 0; border-radius: 7px; background: none; color: var(--dim); font-weight: 500; }
+.seg button:hover { color: var(--text); }
+.seg button[aria-pressed=true] { background: var(--pressed); color: var(--text); }
+.panel > .error-text { padding: 0 16px 12px; }
+.empty { padding: 6px 16px 18px; color: var(--dim); }
+
+/* All tasks */
+.tasks { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 6px 8px; }
+.task { width: 100%; min-height: 48px; display: flex; align-items: center; gap: 10px; padding: 7px 10px; border: 0; border-radius: 10px; background: none; text-align: left; content-visibility: auto; contain-intrinsic-size: auto 48px; }
+.task:hover { background: var(--hover); }
+.task[aria-current] { background: var(--pressed); }
+.task > .hint { flex: none; }
+.task > .icon { color: var(--dim); }
+.task-text { flex: 1; min-width: 0; display: grid; }
+.task-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Settings */
+.toolbar { flex: none; display: flex; justify-content: center; gap: 4px; padding: 0 12px 10px; border-bottom: 1px solid var(--line); }
+.toolbar button { flex: 0 1 84px; min-width: 0; height: 54px; padding: 0; border: 0; border-radius: 10px; background: none; color: var(--dim); display: grid; justify-items: center; align-content: center; gap: 5px; font-size: 12px; font-weight: 500; transition: transform .12s var(--ease-out); }
+.toolbar button:hover { background: var(--hover); }
+.toolbar button:active { transform: scale(.97); }
+.toolbar button[aria-selected=true] { background: var(--pressed); color: var(--text); }
+.settings { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+.settings > * { flex: none; }
+.settings form > .actions { margin-top: 14px; }
+.group { border: 1px solid var(--line); border-radius: 12px; background: rgba(255, 255, 255, .035); }
+.row { display: flex; align-items: center; gap: 16px; min-height: 52px; padding: 9px 14px; }
+.row + .row, .lesson + .lesson { border-top: 1px solid var(--line); }
+.row label { flex: 1; min-width: 0; font-weight: 500; }
+.row label .hint { display: block; font-weight: 400; }
+.control { flex: none; display: flex; align-items: center; gap: 10px; }
+.control.wide { width: 220px; }
+.path { overflow-wrap: anywhere; user-select: text; }
+.input { width: 100%; height: 34px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: rgba(255, 255, 255, .06); text-overflow: ellipsis; }
+.settings > .input { flex: none; }
+.select { position: relative; display: block; width: 100%; }
+.select select { appearance: none; -webkit-appearance: none; padding-right: 34px; background-color: #2a2d33; }
+.select .icon { position: absolute; right: 10px; top: 9px; pointer-events: none; color: var(--dim); }
+.switch { appearance: none; -webkit-appearance: none; position: relative; width: 36px; height: 22px; margin: 0; border-radius: 11px; background: rgba(255, 255, 255, .22); cursor: pointer; transition: background-color .15s; }
+.switch::after { content: ""; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .15s var(--ease-out); }
+.switch:checked { background: #2f9e64; }
+.switch:checked::after { transform: translateX(14px); }
+.settings .empty { padding: 0; }
+.lessons { display: grid; gap: 8px; }
+.lessons h2 { font-weight: 600; }
+.lesson, .lesson form { display: flex; align-items: center; gap: 8px; }
+.lesson { padding: 10px 14px; }
+.lesson form { flex: 1; }
+.lesson-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.lesson-text .hint { display: block; }
+

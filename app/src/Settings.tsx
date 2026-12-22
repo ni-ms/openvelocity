@@ -1,0 +1,212 @@
+// Settings, shown inside the panel. Switches save at once and text fields when you leave them.
+// The planner has its own Save button, because half a change there would break the next request.
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { api, post, tauri } from "./api";
+import Icon, { type IconName } from "./Icon";
+import Lessons from "./Lessons";
+
+const TABS = [["Planner", "planner"], ["Desktop", "screen"], ["Voice", "mic"], ["Memory", "book"], ["Logs", "file"]] as const satisfies readonly (readonly [string, IconName])[];
+type Tab = typeof TABS[number][0];
+let lastTab: Tab = "Planner"; // reopen where you left off
+
+export default function Settings({ onBack }: { onBack: () => void }) {
+  const [tab, setTab] = useState<Tab>(lastTab);
+  const [s, setS] = useState<any>(null);
+  const [note, setNote] = useState<{ text: string; bad?: boolean } | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const say = useCallback((text: string, bad = false) => {
+    clearTimeout(timer.current);
+    setNote({ text, bad });
+    if (!bad) timer.current = setTimeout(() => setNote(null), 1500);
+  }, []);
+  useEffect(() => { api("/api/settings").then(setS, (e) => say(e.message, true)); return () => clearTimeout(timer.current); }, [say]);
+
+  const save = useCallback(async (patch: Record<string, unknown>) => {
+    let before: any;
+    setS((cur: any) => { before = cur; return { ...cur, ...patch }; }); // show it at once
+    try { setS(await api("/api/settings", { method: "PUT", body: patch })); say("Saved"); return true; }
+    catch (e: any) { setS(before); say(`Not saved. ${e.message}`, true); return false; }
+  }, [say]);
+
+  const pick = (t: Tab) => { lastTab = t; setTab(t); };
+  const keys = (e: KeyboardEvent<HTMLDivElement>) => {
+    const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+    if (!step) return;
+    const n = (TABS.findIndex(([t]) => t === tab) + step + TABS.length) % TABS.length;
+    pick(TABS[n][0]);
+    (e.currentTarget.children[n] as HTMLElement).focus();
+  };
+  return (<>
+    <div className="head">
+      <button className="gbtn plain square" aria-label="Back" title="Back" onClick={onBack}><Icon name="chevron" point="left" /></button>
+      <h1>Settings</h1>
+      <span className={note?.bad ? "error-text" : "hint"} role="status">{note?.text}</span>
+      <button className="gbtn" onClick={() => tauri("quit_app")}>Quit OpenVelocity</button>
+    </div>
+    <div className="toolbar" role="tablist" aria-label="Settings sections" onKeyDown={keys}>
+      {TABS.map(([t, icon]) => (
+        <button key={t} role="tab" id={`tab-${t}`} aria-selected={t === tab} aria-controls="settings-body" tabIndex={t === tab ? 0 : -1} onClick={() => pick(t)}>
+          <Icon name={icon} size={20} />{t}
+        </button>))}
+    </div>
+    <div className="settings" id="settings-body" role="tabpanel" aria-labelledby={`tab-${tab}`}>
+      {tab === "Memory" ? <Lessons /> : !s ? <span className="hint">Loading</span>
+        : tab === "Planner" ? <Planner saved={s} save={save} /> : tab === "Desktop" ? <Desktop s={s} save={save} say={say} />
+        : tab === "Voice" ? <Voice s={s} save={save} /> : <Logs s={s} save={save} />}
+    </div>
+  </>);
+}
+
+type Save = (patch: Record<string, unknown>) => Promise<boolean>;
+
+function Row({ id, label, hint, wide, children }: { id: string; label: string; hint?: ReactNode; wide?: boolean; children: ReactNode }) {
+  return (
+    <div className="row">
+      <label htmlFor={id}>{label}{hint && <span className="hint">{hint}</span>}</label>
+      <div className={wide ? "control wide" : "control"}>{children}</div>
+    </div>
+  );
+}
+
+function Switch({ id, label, hint, on, set }: { id: string; label: string; hint: string; on: boolean; set: (on: boolean) => void }) {
+  return <Row id={id} label={label} hint={hint}><input id={id} type="checkbox" role="switch" className="switch" checked={on} onChange={(e) => set(e.target.checked)} /></Row>;
+}
+
+function Select({ id, value, set, children }: { id: string; value: string; set: (v: string) => void; children: ReactNode }) {
+  return <span className="select"><select id={id} className="input" value={value} onChange={(e) => set(e.target.value)}>{children}</select><Icon name="chevron" point="down" /></span>;
+}
+
+/** Saves when you leave the field or press Return, and only if it changed. Escape puts the old text back. */
+function Field({ id, value, set, type = "text", placeholder }: { id: string; value: string; set: (v: string) => void; type?: string; placeholder?: string }) {
+  return <input key={value} id={id} type={type} className="input" defaultValue={value} placeholder={placeholder} autoComplete="off" spellCheck={false}
+    onBlur={(e) => { if (e.target.value !== value) set(e.target.value); }}
+    onKeyDown={(e) => {
+      if (e.key === "Enter") e.currentTarget.blur();
+      if (e.key === "Escape") { e.preventDefault(); e.currentTarget.value = value; e.currentTarget.blur(); }
+    }} />;
+}
+
+interface Provider { id: string; label: string; kind: string; hasBaseUrl: boolean }
+
+function Planner({ saved, save }: { saved: any; save: Save }) {
+  const [draft, setDraft] = useState<any>(saved);
+  const [providers, setProviders] = useState<Provider[]>([]);
+  const [models, setModels] = useState<string[]>([]);
+  const [saving, setSaving] = useState(false);
+  const loadModels = () => api("/api/models").then((m) => setModels(m.models ?? [])).catch(() => {});
+  useEffect(() => { loadModels(); api("/api/providers").then(setProviders).catch(() => {}); }, []);
+
+  const FIELDS = ["provider", "model", "apiKey", "baseUrl"];
+  const changed = FIELDS.some((k) => (draft[k] ?? "") !== (saved[k] ?? ""));
+  const now = providers.find((p) => p.id === draft.provider);
+  const ownLogin = now?.kind === "opencode"; // no key or address to enter
+  const set = (k: string) => (v: string) => setDraft((d: any) => ({ ...d, [k]: v }));
+  const listed = draft.provider === saved.provider ? models : [];
+  const submit = async () => {
+    setSaving(true);
+    if (await save(Object.fromEntries(FIELDS.map((k) => [k, draft[k] ?? ""])))) await loadModels();
+    setSaving(false);
+  };
+  useEffect(() => setDraft(saved), [saved]);
+  const text = (id: string, placeholder: string, type = "text") =>
+    <input id={id} name={id} type={type} className="input" value={draft[id] ?? ""} placeholder={placeholder} autoComplete="off" spellCheck={false} onChange={(e) => set(id)(e.target.value)} />;
+  return (
+    <form onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+      <div className="group">
+        <Row id="provider" label="Provider" wide>
+          <Select id="provider" value={draft.provider} set={(provider) => setDraft({ ...draft, provider, model: "", apiKey: "", baseUrl: "" })}>
+            {providers.length ? providers.map((p) => <option key={p.id} value={p.id}>{p.label}</option>) : <option value={draft.provider}>{draft.provider}</option>}
+          </Select>
+        </Row>
+        <Row id="model" label="Model" hint={listed.length || ownLogin ? undefined : "Save your key to load the list."} wide>
+          {listed.length ? (
+            <Select id="model" value={draft.model || ""} set={set("model")}>
+              {!draft.model && <option value="">Choose a model</option>}
+              {draft.model && !listed.includes(draft.model) && <option value={draft.model}>{draft.model}</option>}
+              {listed.map((m) => <option key={m} value={m}>{m}</option>)}
+            </Select>
+          ) : text("model", "Model id")}
+        </Row>
+        {!ownLogin && <Row id="apiKey" label="API key" wide>{text("apiKey", "Paste key", "password")}</Row>}
+        {!ownLogin && <Row id="baseUrl" label="Address" hint={now?.hasBaseUrl ? "Optional" : undefined} wide>{text("baseUrl", now?.hasBaseUrl ? "Provider default" : "https://example.com/v1", "url")}</Row>}
+      </div>
+      <div className="actions">
+        {changed && <button type="button" className="gbtn" onClick={() => setDraft(saved)}>Discard</button>}
+        <button type="submit" className="gbtn solid" disabled={!changed || saving}>{saving ? "Saving" : "Save planner"}</button>
+      </div>
+    </form>
+  );
+}
+
+function Desktop({ s, save, say }: { s: any; save: Save; say: (text: string, bad?: boolean) => void }) {
+  const [access, setAccess] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const refresh = () => api("/api/status").then((r) => setAccess(r.access ?? {})).catch((e) => say(e.message, true));
+  useEffect(() => { void refresh(); }, []);
+  const toggle = async () => {
+    setBusy(true);
+    try { await post("/api/access", { on: !access?.enabled }); await refresh(); } catch (e: any) { say(e.message, true); }
+    setBusy(false);
+  };
+  return (<>
+    <div className="group">
+      <Row id="access" label="Desktop access" hint={!access ? "Checking" : <>{access.enabled ? "On. Turns off by itself after 1 hour." : "Off. Needed to open or control apps."}{access.accessibility ? "" : " Accessibility permission is not granted."}</>}>
+        <button id="access" className="gbtn" disabled={!access || busy} onClick={toggle}>{access?.enabled ? "Turn off" : "Turn on for 1 hour"}</button>
+      </Row>
+      <Switch id="review" label="Show me the plan before running it" hint="You approve the first batch of steps." on={!s.autoApprove} set={(on) => save({ autoApprove: !on })} />
+      <Switch id="takeover" label="Pause when I use the mouse or keyboard" hint="Press Resume or give a new instruction to continue." on={s.takeover} set={(on) => save({ takeover: on })} />
+    </div>
+    <div className="group">
+      <Row id="blockedApps" label="Apps it must never use" hint="Hide their windows too. A screenshot of another app can still show them." wide>
+        <Field id="blockedApps" value={s.blockedApps} set={(v) => save({ blockedApps: v })} placeholder="App names, comma separated" />
+      </Row>
+    </div>
+  </>);
+}
+
+function Voice({ s, save }: { s: any; save: Save }) {
+  const field = (key: string) => ({ id: key, value: s[key] ?? "", set: (v: string) => { void save({ [key]: v }); } });
+  return (<>
+    <div className="group">
+      <Row id="liveEngine" label="Speech recognition" wide>
+        <Select id="liveEngine" value={s.liveEngine} set={(v) => save({ liveEngine: v })}>
+          <option value="apple">Apple speech (built in, no key)</option>
+          <option value="cloud">Cloud speech API</option>
+        </Select>
+      </Row>
+      {s.liveEngine === "cloud" && <>
+        <Row id="sttBaseUrl" label="Address" hint="Any OpenAI-compatible service. Your sentences are sent to it while the mic is on." wide><Field {...field("sttBaseUrl")} type="url" placeholder="https://example.com/v1" /></Row>
+        <Row id="sttModel" label="Speech model" wide><Field {...field("sttModel")} placeholder="Model id" /></Row>
+        <Row id="sttKey" label="API key" wide><Field {...field("sttKey")} type="password" placeholder="Paste key" /></Row>
+      </>}
+    </div>
+    <div className="group">
+      <Row id="wakeWord" label="Only act when I start with" hint="Leave empty to act on every sentence." wide><Field {...field("wakeWord")} /></Row>
+      <Row id="stopWords" label="Stop words" hint="Saying one of these stops the task." wide><Field {...field("stopWords")} /></Row>
+    </div>
+    <p className="hint">Changes apply the next time you turn the mic on.</p>
+  </>);
+}
+
+/** Timings, counts and errors, never keys. The file can be opened even while logging is off. */
+function Logs({ s, save }: { s: any; save: Save }) {
+  const [info, setInfo] = useState<{ dir: string; file: string } | null>(null);
+  const [msg, setMsg] = useState("");
+  useEffect(() => { api("/api/logs").then(setInfo).catch(() => {}); }, []);
+  const reveal = async () => {
+    const { revealItemInDir } = await import("@tauri-apps/plugin-opener");
+    try { await revealItemInDir(info!.file); }
+    catch {
+      try { await revealItemInDir(info!.dir); } // no log yet today
+      catch { try { await navigator.clipboard.writeText(info!.dir); setMsg("Folder path copied"); } catch { setMsg("Could not open the folder"); } }
+    }
+  };
+  return (
+    <div className="group">
+      <Switch id="logging" label="Keep logs" hint="Records timings, results and errors on this Mac to help find problems. Kept for 14 days." on={s.logging} set={(on) => save({ logging: on })} />
+      <Row id="reveal" label="Log folder" hint={<span className="path">{info?.dir}</span>}>
+        <span className="hint" role="status">{msg}</span><button id="reveal" className="gbtn" disabled={!info} onClick={reveal}>Show</button>
+      </Row>
+    </div>
+  );
+}

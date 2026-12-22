@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""OpenVelocity - cloud clients, local desktop tools."""
+import argparse, json, os, pathlib, subprocess, sys, time
+root = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(root))
+os.environ["DESKTOP_MCP_HOME"] = str(root / "build")
+import desktop as d
+
+state = pathlib.Path.home() / ".openvelocity"
+flag = state / "enabled"
+def enabled():
+    try:
+        return float(flag.read_text()) > time.time()
+    except (OSError, ValueError):
+        return False
+
+def chat_model():
+    override = os.environ.get("OV_CHAT_MODEL")
+    if override:
+        return override
+    for path in (state / "providers.json", root / "engine" / "providers.json"):
+        try:
+            return json.loads(path.read_text())["providers"]["opencode"]["model"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return None
+
+def status():
+    return dict(platform=d.BE.name, enabled=enabled(), accessibility=d.BE.input_ready(),
+                displays=len(d.BE.displays()), inference="external client only")
+
+def guard():
+    if not enabled():
+        raise d.ToolError("Desktop is off. Ask the user to run openvelocity start in Terminal.")
+
+def call(name, session, args):
+    guard()
+    if name == "app" and args.get("action") in ("open", "focus", "quit"):
+        import re
+        if not re.fullmatch(r"[\w][\w. -]{0,79}", args.get("name") or ""):
+            raise d.ToolError("Use an application name, without paths or arguments")
+        if sys.platform.startswith("linux") and " " in args["name"] and args["action"]=="open":
+            raise d.ToolError("Use a Linux executable name without arguments")
+    return original[name](session, args)
+
+original = d.TOOL_MAP.copy()
+def batch(session, args):
+    steps = args["steps"]
+    if not 1 <= len(steps) <= 8:
+        raise d.ToolError("Expected 1 to 8 steps")
+    results = []
+    for i,step in enumerate(steps):
+        guard()
+        name = step["tool"]
+        if name not in ("move","scroll","press_key","type_text","click"):
+            raise d.ToolError("Unsupported step")
+        if d.BE.frontmost() != args["app"] or d.BE.locked():
+            raise d.ToolError("Stopped before step %d: focus changed or locked" % (i+1))
+        results.append(call(name, session, step.get("arguments",{})))
+    return results
+
+def serve():
+    d.TOOLS[:] = [t for t in d.TOOLS if t[0] not in ("applescript","request_permissions")]
+    d.TOOL_MAP.clear()
+    for name,*_ in d.TOOLS:
+        d.TOOL_MAP[name] = lambda s,a,n=name: call(n,s,a)
+    for name,desc,schema,fn in [
+        ("status","Check OpenVelocity readiness without reading screen content.",{},lambda s,a:status()),
+        ("batch","Up to 8 predictable actions in the exact foreground app. Stops on focus change. Verify outcome separately.",
+         {"properties":{"app":{"type":"string"},"steps":{"type":"array","items":{"type":"object","properties":{"tool":{"type":"string","enum":["move","scroll","click","type_text","press_key"]},"arguments":{"type":"object"}},"required":["tool"]}}},"required":["app","steps"]},batch)]:
+        d.TOOLS.append((name,desc,{"type":"object",**schema},fn))
+        d.TOOL_MAP[name]=fn
+    d.serve_stdio()
+
+parser=argparse.ArgumentParser(description=__doc__)
+parser.add_argument("command",choices=["start","stop","status","mcp","chat"],nargs="?",default="status")
+cmd=parser.parse_args().command
+if cmd=="mcp":
+    serve()
+elif cmd=="chat":
+    if not enabled():
+        parser.error("Run openvelocity start first")
+    os.chdir(root)
+    model = chat_model()
+    os.execvp("opencode", ["opencode", "mini"] + (["-m", model] if model else []))
+else:
+    if cmd=="start":
+        state.mkdir(mode=0o700,exist_ok=True)
+        flag.write_text(str(time.time()+3600))
+        print("Desktop tools enabled for all connected clients for one hour. Run openvelocity stop to revoke.")
+    elif cmd=="stop":
+        flag.unlink(missing_ok=True)
+        print("New desktop actions disabled.")
+    print(json.dumps(status(), indent=2))
