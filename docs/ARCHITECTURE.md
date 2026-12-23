@@ -46,6 +46,10 @@ Planners rarely fill in an optional field, so memory does not depend on one. Aft
 
 These apply to every model, because they correct the app and not the model: texts are quoted in full (`recall`), since a command cut short looks mistyped and gets typed again, and steps held back when a batch is cut are named, so the next round goes on with them.
 
+### Going in circles
+
+Checks of single steps cannot see that a task gets nowhere, because every step may work. `circles.ts` remembers which action was taken on which screen. Several known steps in a row, with others in between, mean it is going back and forth: the planner is told, then the step is refused, then the task stops with the reason. Repeating one step, such as undo, and steps with new input do not count. The planner sees only the current screen, so it writes what it needs later into `found`, which stays in its context and with the saved task. `remember` is for the conversation as a whole and is shown to the user, `found` for the steps ahead.
+
 ### Verification and recovery
 
 The planner proposes an observable condition for a batch in `expect`. The engine checks it against the initial observation, then against the updated one. Navigation ends a batch so the next plan can use fresh coordinates. Keyboard and mouse calls carry the observed app name. On macOS the native helper reads the focused window and lists other windows for switching. App selection resolves bundle file names, declared display names or unique whole-word prefixes, and accepts any of these as the running name. URL dispatch can use a named app or the current app when it registers HTTP and HTTPS.

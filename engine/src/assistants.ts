@@ -38,13 +38,14 @@ function launch(kind: AssistantKind, args: string[]): ChildProcess {
   return p;
 }
 
+const NOTICE = /quota|usage limit|rate.?limit|limit reached|hit your .*limit|usage credits|not logged in|not signed in|please (log|sign) ?in|unauthori[sz]ed/i;
 /** What went wrong, in words you can act on. */
 function problem(kind: AssistantKind, error: unknown): Error {
   const { name, signIn } = TOOL[kind];
   const e = error as { code?: string; message?: string };
   const text = String(e?.message ?? error ?? "").replace(/\s+/g, " ").trim();
   if (e?.code === "ENOENT") return new Error(`${name} is not installed. Install it, or pick another provider in Settings > Planner.`);
-  if (/usage limit|rate.?limit|quota|limit reached|hit your .*limit/i.test(text)) return new Error(`${name}: ${text.slice(0, 220).replace(/\.?$/, ".")} Pick another provider in Settings > Planner.`);
+  if (/usage limit|rate.?limit|quota|limit reached|usage credits|hit your .*limit/i.test(text)) return new Error(`${name}: ${text.slice(0, 220).replace(/\.?$/, ".")} Pick another provider in Settings > Planner.`);
   if (/not logged in|log ?in|sign ?in|unauthori[sz]ed|authenticat|\b401\b/i.test(text)) return new Error(`${name} is not signed in. ${signIn}`);
   return new Error(`${name}: ${text.slice(0, 300) || "no answer"}`);
 }
@@ -284,6 +285,9 @@ export async function ask(kind: AssistantKind, q: Ask): Promise<Answer> {
   try { answer = await ASK[kind](q); }
   catch (e) { throw q.signal?.aborted ? e : problem(kind, e); }
   if (!answer.text.trim()) throw problem(kind, "it sent an empty answer");
+  // Some report a used-up plan or a missing login as if it were the answer. Every real answer here holds JSON.
+  const text = answer.text.replace(/[^\p{L}\p{N}\p{P}\s]/gu, "").trim();
+  if (!text.includes("{") && text.length < 600 && NOTICE.test(text)) throw problem(kind, text);
   return answer;
 }
 

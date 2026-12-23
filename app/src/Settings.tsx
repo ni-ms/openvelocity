@@ -158,7 +158,7 @@ function Planner({ saved, save }: { saved: any; save: Save }) {
             </Select>
           ) : text("model", ownLogin ? "Default" : "Model id")}
         </Row>
-        {offered.length > 0 && <Row id="thinking" label="Thinking" hint={thinking === "auto" ? "Fastest. Thinks longer only after a step goes wrong." : level?.hint ?? "Before every step. Automatic is faster."} wide>
+        {offered.length > 0 && <Row id="thinking" label="Thinking" hint={thinking === "auto" ? "Fastest. Thinks longer only after a step goes wrong." : [level?.hint?.replace(/\.?$/, "."), "Applies to every step: higher levels are slower and use up your plan sooner."].filter(Boolean).join(" ")} wide>
           <Select id="thinking" value={thinking} set={set("thinking")}>
             <option value="auto">Automatic</option>
             {!level && thinking !== "auto" && <option value={thinking}>{thinking}</option>}

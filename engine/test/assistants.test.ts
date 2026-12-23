@@ -65,6 +65,7 @@ lines((m) => {
   if (m.method !== "session/prompt") return m.id && m.method && ok({});
   const sessionId = m.params.sessionId;
   say({ jsonrpc: "2.0", id: 900, method: "session/request_permission", params: { sessionId } });
+  if (/used up/.test(m.params.prompt[0].text)) { say({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\\n\u26a0 Individual quota reached. Resets in 1h10m.\\n" } } } }); return ok({ stopReason: "end_turn" }); }
   for (const text of ['{"c"', ":3}"]) say({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
   say({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "hidden" } } } });
   ok({ stopReason: "end_turn" });
@@ -137,6 +138,7 @@ test("Antigravity answers in a session that is deleted with its screenshot", { s
   const deleted = mine().filter((c) => c.args?.[0] === "conversations").flatMap((c) => c.args.slice(3));
   assert.ok(deleted.includes("00000000-0000-4000-8000-000000000001") && deleted.includes("00000000-0000-4000-8000-0000000000aa"));
   assert.ok(!deleted.includes("00000000-0000-4000-8000-0000000000bb"), "never a conversation from another folder");
+  await assert.rejects(chat(cfg("antigravity"), "SYSTEM", "used up"), /^Error: Antigravity: Individual quota reached\. Resets in 1h10m\. Pick another provider/, "a notice sent as an answer");
 });
 
 test("a missing assistant says how to go on", { skip }, async () => {
