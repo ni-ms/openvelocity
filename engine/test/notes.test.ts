@@ -162,3 +162,55 @@ test("after repeated setbacks it is told to look things up instead of guessing a
   assert.doesNotMatch(m.prompts[1], /Stop guessing/);
   assert.match(m.prompts[2], /Stop guessing how it works: use "research"/);
 });
+
+test("learned site steps reach the active tab even when the request never names the site", async () => {
+  const memory = new Memory(":memory:");
+  memory.addLesson("Example Writer", "Use the Insert menu for a picture.");
+  memory.addLesson("Example Calendar", "Switch to week view first.");
+  const desktop: any = { call: async () => JSON.stringify({ app: "Browser", elements: [],
+    windowList: [{ title: "Notes - Example Writer — Browser", focused: true }, { title: "Example Calendar" }] }) };
+  const orch = new Orchestrator(desktop, memory);
+  const m = await model([{ done: true, summary: "Stopped.", undone: "The network is unavailable." }]);
+  await orch.runTask(orch.create("finish my project"), m.cfg, false);
+  m.close();
+  assert.match(m.prompts[0], /Example Writer: Use the Insert menu/);
+  assert.doesNotMatch(m.prompts[0], /Switch to week view/);
+  assert.equal(memory.lessons().find(l => l.app === "Example Writer").score, 1, "partial completion is not a win");
+});
+
+test("stalled scrolls and changed-amount retries teach the model on its next task", async () => {
+  const scroll = (x: number, amount: number) => ({ actions: [{ do: "scroll", direction: "down", x, y: 50, amount }] });
+  const rule = "Try a shortcut when scrolling stalls.";
+  const m = await model([scroll(220, 5), scroll(230, 15), { done: true, undone: "End of list." },
+    { done: true, answer: "OK" }], [{ model: [rule] }, {}]);
+  const { orch, lookedBack } = setup(true, true);
+  const task = orch.create("find this row");
+  await orch.runTask(task, m.cfg, false);
+  await lookedBack(task.id);
+  assert.equal(task.steps.length, 1, "a larger amount near the same spot is not sent");
+  assert.equal(task.history.filter(s => s.includes("Scrolling moved nothing")).length, 1, "the same observation only counts once");
+  assert.match(m.reviews[0], /ended as: partial or unconfirmed/);
+  assert.match(m.reviews[0], /Scrolled without moving anything[\s\S]*Repeated a scroll/);
+  assert.equal(orch.profiles.view(m.cfg).slips, 1, "only the first plan was a quick step");
+  const next = orch.create("find something else");
+  await orch.runTask(next, m.cfg, false);
+  await lookedBack(next.id);
+  m.close();
+  assert.ok(m.prompts[3].includes(rule));
+});
+
+test("switching between the same two views triggers a reminder even with different element ids", async () => {
+  const m = await model([...[1, 2, 1].map(id => ({ actions: [{ do: "click", id }] })), { done: true, undone: "No more items." }]);
+  let n = 0;
+  const desktop: any = { call: async (name: string) => {
+    if (name === "click") n++;
+    return JSON.stringify({ app: "Browser", windowList: [{ title: n % 2 ? "June" : "May", focused: true }],
+      elements: ["Next", "Previous"].map(name => ({ role: "Button", name, center: [20, 20] })) });
+  } };
+  const orch = new Orchestrator(desktop, new Memory(":memory:"));
+  const run = orch.create("compare both months");
+  await orch.runTask(run, m.cfg, false);
+  m.close();
+  assert.doesNotMatch(m.prompts[2], /back and forth/);
+  assert.match(m.prompts[3], /back and forth/);
+});

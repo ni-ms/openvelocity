@@ -196,7 +196,7 @@ var loading = false
 var view: CGRect? = nil // the window being read: content scrolled out of it cannot be clicked or seen
 let wanted = ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXPosition", "AXSize", "AXChildren", "AXHelp", "AXSelected", "AXEnabled"] as CFArray
 
-func walk(_ el: AXUIElement, _ depth: Int, _ path: String) {
+func walk(_ el: AXUIElement, _ depth: Int, _ path: String, insidePage: Bool = false) {
   if out.count >= maxElements || Date() > deadline { truncated = true; return }
   if depth > maxDepth { truncated = true; return }
   var values: CFArray?
@@ -206,8 +206,10 @@ func walk(_ el: AXUIElement, _ depth: Int, _ path: String) {
   let role = str(ok(0)), sub = str(ok(1))
   var name = str(ok(2)); if name.isEmpty { name = str(ok(3)) }; if name.isEmpty { name = str(ok(8)) }
   let value = String(str(ok(4)).prefix(120))
-  if role == "AXWebArea", (attr(el, "AXElementBusy") as? Bool) == true || (attr(el, "AXLoaded") as? Bool) == false
-    || (attr(el, "AXChildren") as? [AXUIElement])?.isEmpty == true { loading = true } // a page with nothing in it yet
+  // Embedded frames can stay empty permanently. Only an empty top-level page implies a pending load.
+  let page = role == "AXWebArea"
+  if page, (attr(el, "AXElementBusy") as? Bool) == true || (attr(el, "AXLoaded") as? Bool) == false
+    || (!insidePage && (ok(7) as? [AXUIElement])?.isEmpty == true) { loading = true }
   if let p = point(ok(5)), let s = size(ok(6)), s.width > 1, s.height > 1, view.map({ $0.intersects(CGRect(origin: p, size: s)) }) ?? true {
     let isClickable = clickable.firstMatch(in: role, range: NSRange(role.startIndex..., in: role)) != nil
     if !name.isEmpty || !value.isEmpty || isClickable {
@@ -220,7 +222,7 @@ func walk(_ el: AXUIElement, _ depth: Int, _ path: String) {
   }
   if let kids = ok(7) as? [AXUIElement] {
     if kids.count > 200 { truncated = true }
-    for (i, k) in kids.prefix(200).enumerated() { walk(k, depth + 1, "\(path)/\(i)") }
+    for (i, k) in kids.prefix(200).enumerated() { walk(k, depth + 1, "\(path)/\(i)", insidePage: insidePage || page) }
   }
 }
 

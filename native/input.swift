@@ -262,7 +262,8 @@ func key(_ code: Int, _ flags: CGEventFlags, text: String? = nil) {
     let e = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: down)
     if let text { let u = Array(text.utf16); e?.keyboardSetUnicodeString(stringLength: u.count, unicodeString: u) }
     post(e, flags, "key \(code) \(down ? "down" : "up")\(text.map { " " + $0 } ?? "")")
-    pause(down ? 6 : 2)
+    // Fast literal text already has an inter-character delay. Leave shortcuts, Tab and Return alone.
+    pause(text != nil && charDelay <= 2 ? 1 : (down ? 6 : 2))
   }
 }
 func mouse(_ type: CGEventType, _ p: CGPoint, _ button: CGMouseButton = .left, clicks: Int64 = 0) {

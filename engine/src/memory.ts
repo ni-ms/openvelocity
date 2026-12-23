@@ -56,14 +56,17 @@ export class Memory {
   lastLessonId(): number {
     return (this.db.prepare("SELECT MAX(id) AS id FROM lessons").get() as any)?.id ?? 0;
   }
-  /** Lessons most likely to help: same app first, then word overlap with the request, then track record. */
-  relevantLessons(app: string, request: string, limit = 8, maxId = Infinity): { id: number; app: string; text: string }[] {
+  /** Browser windows often name the web app in a separate part of the title.
+   * Match the full name, never just a shared word like "Google". */
+  relevantLessons(app: string, request: string, limit = 8, maxId = Infinity, title = ""): { id: number; app: string; text: string }[] {
     const words = new Set(tokens(request));
+    const sites = new Set(title.toLowerCase().split(/\s+[-–—|·]\s+/).map(s => s.trim()).filter(Boolean));
     const rows = (this.db.prepare("SELECT id, app, text, score FROM lessons WHERE score > 0 AND kind='lesson'").all() as any[]).filter((r) => r.id <= maxId);
     return rows.map((r) => {
       const overlap = new Set(tokens(`${r.app} ${r.text}`).filter((w) => words.has(w))).size;
       const sameApp = app && r.app && r.app.toLowerCase() === app.toLowerCase() ? 3 : 0;
-      return { r, rank: overlap ? sameApp + overlap + Math.min(r.score, 5) * 0.3 : 0 };
+      const site = sites.has(r.app.trim().toLowerCase()) && !sameApp;
+      return { r, rank: overlap || site ? (site ? 3 : sameApp) + overlap + Math.min(r.score, 5) * 0.3 : 0 };
     }).filter((x) => x.rank >= 1.5).sort((a, b) => b.rank - a.rank).slice(0, limit).map(({ r }) => ({ id: r.id, app: r.app, text: r.text }));
   }
   /** Lessons used in a task that worked gain trust; in a task that failed they lose it (and drop out at 0). */

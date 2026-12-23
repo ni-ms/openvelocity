@@ -1,4 +1,5 @@
 import { spawn, execFile } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -96,28 +97,46 @@ export async function prepare(cfg: ProviderConfig, system: string): Promise<void
   else if (assistants.isAssistant(cfg.kind)) await assistants.prepare(cfg.kind, cfg.model, jsonOnly(system), effortFor(cfg.thinking, false));
 }
 
-export function chat(cfg: ProviderConfig, system: string, user: string, signal?: AbortSignal, imagePng?: string, effort: ocServer.Effort = "careful", onSlow?: () => void): Promise<ChatResult> {
+export function chat(cfg: ProviderConfig, system: string, user: string, signal?: AbortSignal, imagePng?: string, effort: ocServer.Effort = "careful", onSlow?: () => void, usable?: (result: ChatResult) => boolean): Promise<ChatResult> {
   const timeout = AbortSignal.timeout(90000);
   signal = signal ? AbortSignal.any([timeout, signal]) : timeout;
   const pace = `${cfg.kind}|${cfg.model}|${effort}|${system.length}`, t0 = performance.now();
+  const after = cfg.kind === "opencode" ? patience(pace, cfg.usualMs, cfg.race) : 0;
+  const race = cfg.kind === "opencode" ? cfg.race : 1;
   return timed("model.call", { kind: cfg.kind, model: cfg.model, effort, image: Boolean(imagePng), promptChars: system.length + user.length },
-    () => hedged((s) => chatRaw(cfg, system, user, s, imagePng, effort), cfg.kind === "opencode" ? patience(pace, cfg.usualMs) : 0, signal!, onSlow, cfg.kind === "opencode" ? cfg.race : 1).then((r) => { learnPace(pace, performance.now() - t0); return r; }), (r) => ({ replyChars: r.text.length, inputTokens: r.inputTokens, outputTokens: r.outputTokens }));
+    async () => {
+      const result = await hedged((s) => chatRaw(cfg, system, user, s, imagePng, effort), after, signal!, onSlow, race, usable);
+      learnPace(pace, performance.now() - t0);
+      return result;
+    }, (r) => ({ replyChars: r.text.length, inputTokens: r.inputTokens, outputTokens: r.outputTokens }));
 }
 
 const paces = new Map<string, number[]>(); // how long the last answers to this kind of question took
 export function learnPace(key: string, ms: number): void { paces.set(key, [...(paces.get(key) ?? []), ms].slice(-9)); }
 /** How long to wait before asking again: well beyond the usual, because the same question can take a model 2 s or 40 s. */
-export function patience(key: string, usualMs?: number): number {
+export function patience(key: string, usualMs?: number, race = 1): number {
   const known = [...(paces.get(key) ?? [])].sort((a, b) => a - b);
-  const usual = known.length >= 3 ? known[known.length >> 1] : usualMs;
+  // For models already configured to race, a burst of stalls mustn't move the rescue
+  // request tens of seconds out. The persisted pace is updated again after this task.
+  const median = known[known.length >> 1];
+  const usual = known.length < 3 ? usualMs : race > 1 && usualMs ? Math.min(median, usualMs) : median;
   return config.hedgeMs && usual ? Math.max(4000, usual * 2) : config.hedgeMs;
 }
 
 /** Model servers occasionally stall for many seconds. If the first request is slow, race a second one. */
-export async function hedged<T>(send: (signal: AbortSignal) => Promise<T>, afterMs: number, signal: AbortSignal, onSlow?: () => void, atOnce = 1): Promise<T> {
+export async function hedged<T>(send: (signal: AbortSignal) => Promise<T>, afterMs: number, signal: AbortSignal, onSlow?: () => void, atOnce = 1, usable?: (value: T) => boolean): Promise<T> {
   if (!afterMs && atOnce < 2) return send(signal);
   const stops: AbortController[] = [];
-  const attempt = () => { const c = new AbortController(); stops.push(c); return send(AbortSignal.any([signal, c.signal])); };
+  const attempt = async () => {
+    const c = new AbortController();
+    stops.push(c);
+    const live = AbortSignal.any([signal, c.signal]);
+    const value = await send(live);
+    // Don't cancel a competing answer for a malformed plan. If nothing better arrives
+    // promptly, return the original so the normal correction and learning path runs.
+    if (stops.length > 1 && usable && !usable(value)) await delay(750, undefined, { signal: live });
+    return value;
+  };
   let timer: ReturnType<typeof setTimeout> | undefined;
   const first = atOnce > 1 ? Promise.any(Array.from({ length: atOnce }, attempt)).catch((e) => { throw e.errors[0]; }) : attempt();
   try {

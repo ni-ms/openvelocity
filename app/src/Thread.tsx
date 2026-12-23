@@ -84,10 +84,12 @@ const RoundRow = memo(function RoundRow({ thought, steps, title, show }: { thoug
         <span className={slow ? "num wait" : "num"}>{span(workMs(phases))}</span>
         <Icon name="chevron" />
       </summary>
-      <ChainOfThought thought={thought} steps={steps} />
+      {open && <ChainOfThought thought={thought} steps={steps} />}
     </details>
   );
-});
+// timeline groups the same step objects into new arrays on each live update.
+}, (a, b) => a.thought === b.thought && a.show === b.show && a.title === b.title
+  && a.steps.length === b.steps.length && a.steps.every((step, i) => step === b.steps[i]));
 
 function WorkCard({ rounds, state, now }: { rounds: Round[]; state: string; now?: Now }) {
   const [choice, setChoice] = useState<boolean | null>(null);
@@ -104,10 +106,10 @@ function WorkCard({ rounds, state, now }: { rounds: Round[]; state: string; now?
         <span className="hint">{steps ? count(steps) : ""}</span>
         <Icon name="chevron" />
       </summary>
-      <div className="rounds">
+      {open && <div className="rounds">
         {rounds.map(r => <RoundRow key={r.key} thought={r.thought} steps={r.steps} title={roundTitle(r)} show={state === "review" && r === last} />)}
         {busy && state !== "review" && !last?.steps.some((s) => s.part && s.state === "running") && <LiveStep now={now} step={last?.steps.find((s) => s.state === "running")?.label} />}
-      </div>
+      </div>}
     </details>
   );
 }

@@ -353,3 +353,13 @@ test("a comparison shown earlier can be referred to later", () => {
   orch.steer(run, "Open the first one");
   assert.match(plannerContext(run), /You: \{"title":"Top stocks".*MP/);
 });
+
+test("long typed input still targets the front app and keeps tabs and returns as keystrokes", async () => {
+  const text = "Monday\tTuesday\nReview notes\tPublish draft";
+  const { run, inputs } = await simulate([
+    { actions: [{ do: "type", text }], expect: { visible: "Ready" } },
+    { done: true, summary: "Done" },
+  ], i => view(i ? "Ready" : "Waiting"));
+  assert.equal(run.state, "done");
+  assert.deepEqual(inputs, [{ name: "type_text", args: { text, expect_app: "Studio", ...(process.platform === "darwin" ? { delay_ms: 2 } : {}) } }]);
+});

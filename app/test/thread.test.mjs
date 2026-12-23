@@ -15,14 +15,17 @@ test("the task thread shows expandable work, legacy steps included, then the rep
       steps: [{ id: "t0a0", state: "done", label: "Legacy step" }, { id: "t0a1", state: "skipped", label: "Skipped step" }],
     };
     const render = () => renderToStaticMarkup(createElement(Thread, { run }));
-    assert.match(render(), /Request.*<details.*Worked for.*2 steps.*Legacy step.*Skipped step.*Result observed.*Full response/s);
+    assert.match(render(), /Request.*<details.*Worked for.*2 steps.*Full response/s);
+    assert.doesNotMatch(render(), /class="round"|class="chain"/, "collapsed work skips all its rows");
     run.state = "failed";
     run.error = "Could not verify";
     run.messages.push({ role: "agent", kind: "error", text: run.error, t: 6 });
     assert.equal(render().split(run.error).length, 2);
 
     // The plan has to be readable before it is approved.
-    const open = [...renderToStaticMarkup(createElement(Thread, { run: { ...run, error: undefined, state: "review" } })).matchAll(/<details class="round" open/g)];
+    const review = renderToStaticMarkup(createElement(Thread, { run: { ...run, error: undefined, state: "review" } }));
+    assert.match(review, /Legacy step.*Skipped step.*Result observed.*Full response/s);
+    const open = [...review.matchAll(/<details class="round" open/g)];
     assert.equal(open.length, 1);
 
     // What was added to its memory shows under the reply, until the next request.
@@ -35,7 +38,9 @@ test("the task thread shows expandable work, legacy steps included, then the rep
     const html = renderToStaticMarkup(createElement(Thread, { run: slow }));
     assert.match(html, /Worked for 15 seconds/);
     assert.match(html, /1 min 0 s waiting for you, 12 s waiting for the model, 3 s waiting for apps and pages/);
-    assert.match(html, /The model was slow\. \(12\.0 s\)/);
+    const working = renderToStaticMarkup(createElement(Thread, { run: { ...slow, state: "planning" } }));
+    assert.match(working, /The model was slow\. \(12\.0 s\)/);
+    assert.doesNotMatch(working, /Result observed/, "a closed round skips its detailed check");
     const begun = renderToStaticMarkup(createElement(Thread, { run: { ...slow, state: "planning", thoughts: [], messages: slow.messages.slice(0, 1), now: { kind: "think", since: Date.now() - 9500 } } }));
     assert.match(begun, /Deciding what to do.*9 s.*Still waiting for the model/s);
 

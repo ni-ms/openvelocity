@@ -198,3 +198,51 @@ test("search results are cut down to what can hold the answer", () => {
   assert.match(h.snippet, /^Title \| High \| Low \| .*66 \| 50 .*See the table x+$/);
   assert.equal(h.snippet.length, 450);
 });
+
+test("a burst of slow replies doesn't postpone rescue for a racing model", () => {
+  for (const ms of [12743, 12860, 9274]) learnPace("burst", ms);
+  assert.equal(patience("burst", 4000, 2), 8000);
+  assert.equal(patience("burst", 4000, 1), 25486, "other models retain their adaptive delay");
+  for (let i = 0; i < 6; i++) learnPace("burst", 2500);
+  assert.equal(patience("burst", 4000, 2), 5000, "faster replies still tune the delay");
+});
+
+test("short screenshot prompts keep ids, duplicate locations and verification data", () => {
+  const raw = { app: "Editor", elements: ["Save", "Open", "Open", ""].map((name, i) =>
+    ({ name, role: "AXButton", center: [i * 10, 20], size: [8, 8], enabled: i !== 0 })) };
+  const view = { x: 0, y: 0, sx: 2, sy: 2 };
+  const full = formatElements(raw, view), short = formatElements(raw, view, true);
+  assert.deepEqual(short.ui, full.ui);
+  assert.deepEqual(short.byId, full.byId);
+  assert.deepEqual(short.state, full.state);
+  assert.match(short.text, /\[1\] Button "Save" disabled\n/);
+  assert.match(short.text, /"Open" @20,40.*\n.*"Open" @40,40/);
+  assert.match(short.text, /\[4\] Button "" @60,40/);
+  assert.match(formatElements(raw, undefined, true).text, /"Save" disabled @0,20/);
+});
+
+test("a menu settles in two reads, and an intervening load resets the check", async () => {
+  const { Orchestrator } = await import("../src/orchestrator.ts");
+  const { Memory } = await import("../src/memory.ts");
+  for (const busy of [false, true]) {
+    let reads = 0;
+    const desk = { call: async () => JSON.stringify({ app: "Editor", loading: ++reads === 2 && busy,
+      elements: [{ role: "AXMenuItem", name: "Export", center: [4, 4] }] }) };
+    const orch: any = new Orchestrator(desk as any, new Memory(":memory:"));
+    assert.equal(await orch.settle(2500, { app: "Editor", fields: ["Old"] }, () => false, 120, 700), "settled");
+    assert.equal(reads, busy ? 4 : 2);
+  }
+});
+
+test("a malformed reply gives the other in-flight answer a chance without starting another request", async () => {
+  let calls = 0;
+  const answer = await hedged(async signal => {
+    if (++calls === 1) return "invalid";
+    await wait(15, signal);
+    return "valid";
+  }, 0, new AbortController().signal, undefined, 2, value => value === "valid");
+  assert.equal(answer, "valid");
+  assert.equal(calls, 2);
+  const retry = await hedged(async () => "invalid", 0, new AbortController().signal, undefined, 2, () => false);
+  assert.equal(retry, "invalid", "the ordinary recovery path can explain and count the failure");
+});
