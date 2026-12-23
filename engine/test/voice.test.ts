@@ -221,3 +221,13 @@ test("the helper is told the names once they change", () => {
   live.tellWords(); live.tellWords(); words = ["FFmpeg"]; live.tellWords();
   assert.deepEqual(sent, ['words ["Strudel"]\n', 'words ["FFmpeg"]\n']);
 });
+
+test("stop is understood however often it is said, but not as part of a request", () => {
+  for (const [text, stops] of [["Stop, stop, stop", 1], ["OK stop.", 1], ["No, stop now!", 1], ["Cancel. Stop!", 1], ["stop it please", 1], ["Stop the music", 0], ["Don't stop", 0], ["OK", 0], ["nonstop", 0], ["", 0]] as const) {
+    let n = 0;
+    const live: any = new Live(() => {}, () => n++);
+    live.stopWords = ["stop", "cancel", "stop it"];
+    live.stopCommand(text);
+    assert.equal(n, stops, text);
+  }
+});

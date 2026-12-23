@@ -61,6 +61,27 @@ test("a new instruction resumes a paused task; stop ends it", async () => {
   assert.equal(other.state, "stopped");
 });
 
+test("reaching for the mic button does not stop the task, but taking control does", async () => {
+  const t = await setup([keys, done]), run = t.orch.create("x"), finished = t.orch.runTask(run, t.cfg, false);
+  await acting(t, run);
+  assert.ok(t.orch.takeOver("move")); assert.equal(run.state, "paused");
+  t.orch.reachedPanel(); // the click that muted it
+  assert.notEqual(run.state, "paused");
+  assert.equal(t.orch.takeOver("move"), false, "moving away again");
+  await finished; t.close();
+  assert.equal(run.state, "done");
+  const u = await setup([keys]), other = u.orch.create("x"), ended = u.orch.runTask(other, u.cfg, false);
+  await acting(u, other);
+  u.orch.takeOver("move");
+  assert.ok(u.orch.takeOver("click"), "clicked elsewhere: now the mic goes off too");
+  u.orch.reachedPanel();
+  assert.equal(other.state, "paused", "they have control, muting does not take it back");
+  u.orch.stop(other.id);
+  u.orch.reachedPanel();
+  await ended; u.close();
+  assert.equal(other.state, "stopped");
+});
+
 test("starting a task, or moving the mouse while it thinks, is not a takeover", async () => {
   const t = await setup([done]), run = t.orch.create("x");
   t.orch.takeOver("click"); assert.equal(run.state, "planning", "just started");

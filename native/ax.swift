@@ -206,7 +206,8 @@ func walk(_ el: AXUIElement, _ depth: Int, _ path: String) {
   let role = str(ok(0)), sub = str(ok(1))
   var name = str(ok(2)); if name.isEmpty { name = str(ok(3)) }; if name.isEmpty { name = str(ok(8)) }
   let value = String(str(ok(4)).prefix(120))
-  if role == "AXWebArea", (attr(el, "AXElementBusy") as? Bool) == true || (attr(el, "AXLoaded") as? Bool) == false { loading = true }
+  if role == "AXWebArea", (attr(el, "AXElementBusy") as? Bool) == true || (attr(el, "AXLoaded") as? Bool) == false
+    || (attr(el, "AXChildren") as? [AXUIElement])?.isEmpty == true { loading = true } // a page with nothing in it yet
   if let p = point(ok(5)), let s = size(ok(6)), s.width > 1, s.height > 1, view.map({ $0.intersects(CGRect(origin: p, size: s)) }) ?? true {
     let isClickable = clickable.firstMatch(in: role, range: NSRange(role.startIndex..., in: role)) != nil
     if !name.isEmpty || !value.isEmpty || isClickable {

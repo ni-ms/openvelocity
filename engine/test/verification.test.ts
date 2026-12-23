@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { PNG } from "pngjs";
-import { Orchestrator } from "../src/orchestrator.ts";
+import { Orchestrator, plannerContext } from "../src/orchestrator.ts";
 import { Memory } from "../src/memory.ts";
 import { regionChanged, sampleScreen } from "../src/verification.ts";
 import type { Desktop } from "../src/desktop.ts";
@@ -329,4 +329,27 @@ test("after opening an app the next look waits until it is in front", async () =
   const { sent, prompts } = await messenger([{ actions: [{ do: "open_app", name: "Pager" }] }, { done: true, evidence: "Compose message", summary: "Open." }], { start: "Browser" });
   assert.deepEqual(sent, ["open Pager", "focus Pager"]);
   assert.match(prompts[1], /Front app: Pager/);
+});
+
+test("a part that cannot be done is reported instead of being refused as unproven", async () => {
+  const { run, prompts } = await messenger([{ actions: [{ do: "open_app", name: "Fox" }, { do: "key", keys: "cmd+t" }] }, { done: true, summary: "Closed the tabs.", undone: "Fox is not installed." }], { focus: () => "Could not verify app state for Fox" });
+  assert.equal(run.state, "done", run.error);
+  assert.equal(prompts.length, 2);
+  assert.equal(run.messages.at(-1)!.text, "Closed the tabs. Not done: Fox is not installed.");
+});
+
+test("scrolling that moves nothing is pointed out and not repeated from a spot nearby", async () => {
+  const scroll = (x: number) => ({ actions: [{ do: "scroll", direction: "down", x, y: 300 }] });
+  const { run, sent, prompts } = await messenger([scroll(300), scroll(310), scroll(305), { done: true, summary: "Looked.", undone: "It is not in the list." }]);
+  assert.equal(run.state, "done", run.error);
+  assert.deepEqual(sent, ["scroll"]);
+  assert.match(prompts[1], /Scrolling moved nothing/);
+  assert.doesNotMatch(prompts.join(), /You did "Click/);
+});
+
+test("a comparison shown earlier can be referred to later", () => {
+  const orch = new Orchestrator({} as any, new Memory(":memory:")), run = orch.create("Find top stocks");
+  orch.say(run, "answer", "", { title: "Top stocks", columns: ["Gain"], rows: [{ label: "MP", values: ["12%"] }] });
+  orch.steer(run, "Open the first one");
+  assert.match(plannerContext(run), /You: \{"title":"Top stocks".*MP/);
 });

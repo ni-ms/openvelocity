@@ -59,3 +59,9 @@ export function elementAt(x: number, y: number, elements: Iterable<Element>): El
   }
   return best;
 }
+
+/** Is everything where it was? After scrolling this means that nothing moved. */
+export function sameLayout(before: ScreenState, after: ScreenState): boolean {
+  const places = (s: ScreenState) => s.elements.map((e) => `${kind(e)}@${e.x},${e.y}`).sort().join("\n");
+  return before.app === after.app && before.elements.length > 0 && places(before) === places(after);
+}

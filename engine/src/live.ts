@@ -163,8 +163,11 @@ export class Live extends EventEmitter {
   }
 
   private stopCommand(text: string): boolean {
-    const norm = text.toLowerCase().replace(/[.!?,]+$/, "").trim();
-    if (!this.stopWords.includes(norm) && !this.stopWords.includes(norm.replace(/^(?:ok(?:ay)?|please)[, ]+/, ""))) return false;
+    // Said once or several times, and nothing else besides: "Stop, stop, stop", "OK stop", but not "stop the music".
+    const plain = (s: string) => ` ${s.toLowerCase().replace(/[^\p{L}\p{N}'’]+/gu, " ").trim().replace(/ /g, "  ")} `;
+    const said = plain(text);
+    const rest = this.stopWords.map(plain).filter((w) => w.trim()).sort((a, b) => b.length - a.length).reduce((s, w) => s.replaceAll(w, " "), said);
+    if (rest === said || rest.split(/\s+/).some((w) => w && !/^(ok|okay|please|no|now)$/.test(w))) return false;
     this.cancelPending();
     this.set({ partial: "", heard: text });
     this.onStop();

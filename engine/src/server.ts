@@ -95,8 +95,9 @@ orch.offLimits = () => String(settings().blockedApps).split(",").map((n) => n.tr
 
 const takeover = new Takeover();
 orch.on("run", () => { if ([...orch.runs.values()].some((r) => BUSY.includes(r.state))) takeover.start(); else takeover.stop(); });
-// While you have control the mic is off too, so what you say then is not taken for a request.
-takeover.on("human", (kind, pid) => { if (settings().takeover && orch.takeOver(kind, pid)) live.stop(); });
+// While you have control the mic is off too, so what you say then is not taken for a request. Moving the
+// mouse alone leaves it on: you may be on your way to the mic button.
+takeover.on("human", (kind, pid) => { if (settings().takeover && orch.takeOver(kind, pid) && kind !== "move") live.stop(); });
 
 orch.background = () => settings().background;
 orch.parallel = () => settings().parallel;
@@ -311,6 +312,7 @@ const server = http.createServer(async (req, res) => {
     if (p === "/api/live" && req.method === "POST") {
       const b = await body(req); const s = settings();
       if (b.on) live.start(s.liveEngine, { baseUrl: s.sttBaseUrl, apiKey: s.sttKey, model: s.sttModel }, s.wakeWord, String(s.stopWords).split(",")); else live.stop();
+      orch.reachedPanel(); // the mic has nothing to do with the task: it goes on
       return send(200, live.state);
     }
     if (p === "/api/pip" && req.method === "POST") {

@@ -320,7 +320,7 @@ function Bar({ live, session, active, open, up, settings, toggle, toggleSettings
       {active?.state === "paused" && <button className="gbtn solid" onClick={() => post(`/api/runs/${active.id}/resume`)}>Resume</button>}
       {active && <button className="gbtn" {...tip("Stop", KEYS.stop)} onClick={stop}>Stop</button>}
       <button className={`gbtn square${talking ? " rec" : ""}`} aria-pressed={talking} aria-label="Listen to me"
-        {...tip(talking ? (active ? "Mute. While it is on, talk to steer" : "Mute the mic") : active ? "Talk to steer this task" : "Talk to start or steer a task", KEYS.mic)}
+        {...tip(talking ? (active ? "Mute the mic. The task goes on" : "Mute the mic") : active ? "Talk to steer this task" : "Talk to start or steer a task", KEYS.mic)}
         onClick={() => post("/api/live", { on: !talking })}><Icon name="mic" />{talking && live?.ready && <span className="mic-pulse" />}</button>
       {open && !active && <button className="gbtn square" aria-label="Draw on screen" {...tip("Draw on screen", KEYS.draw)} onClick={draw}><Icon name="pen" /></button>}
       {open && <button className="gbtn square" aria-pressed={settings} aria-label="Settings" {...tip(settings ? "Close settings" : "Settings", KEYS.settings)} onClick={toggleSettings}><Icon name="settings" size={20} /></button>}

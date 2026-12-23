@@ -26,7 +26,7 @@ With the mic on, just talk: a sentence starts a task, and while one is running i
 
 It compares two readings of every sentence with the names it knows from your apps, conversations and screen, and corrects what was misheard. If it keeps getting a name wrong, add it under **Settings > Voice > Names to listen for**. On macOS 26, macOS may download its speech model for your language the first time.
 
-The bar sits in the bottom right corner. Drag it anywhere by its grip; it opens away from the nearest edge. It folds up when a task starts and stays usable: Stop, the mic and the arrow work at any time. It lets a click through only when the agent clicks exactly where it is. Using the mouse or keyboard yourself pauses the task and turns the mic off.
+The bar sits in the bottom right corner. Drag it anywhere by its grip; it opens away from the nearest edge. It folds up when a task starts and stays usable: Stop, the mic and the arrow work at any time. It lets a click through only when the agent clicks exactly where it is. Using the mouse or keyboard yourself pauses the task and turns the mic off. The mic button only mutes: the task goes on. **Stop** ends the task and turns the mic off.
 
 Engine only (no Tauri): `cd engine && node src/server.ts`, then open the printed URL while `cd app && npx vite` runs.
 

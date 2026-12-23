@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { describe as label, formatElements } from "../src/orchestrator.ts";
-import { elementAt, whatChanged } from "../src/changes.ts";
+import { elementAt, sameLayout, whatChanged } from "../src/changes.ts";
 
 const el = (role: string, name: string, x: number, y: number, more = {}) => ({ role: "AX" + role, name, center: [x, y], size: [100, 20], ...more });
 const state = (elements: object[], more = {}) => formatElements({ app: "Editor", windowList: [{ title: "Doc", focused: true }], elements, ...more }).state;
@@ -33,4 +33,11 @@ test("a click by position is recorded with what it was on", () => {
   assert.equal(label({ do: "click", x: 310, y: 195 }, byId), 'Click 310,195 on "Play"');
   assert.equal(label({ do: "click", x: 700, y: 600 }, byId), "Click 700,600", "a container says nothing");
   assert.equal(elementAt(0, 0, byId.values()), undefined);
+});
+
+test("whether a scroll moved something is judged by positions, not by texts that change on their own", () => {
+  const at = (y: number) => state([el("Link", "One", 10, y), el("StaticText", "Clock", 50, 5, { value: String(y) })]);
+  assert.ok(!sameLayout(at(100), at(60)));
+  assert.ok(sameLayout(state([el("StaticText", "Clock", 5, 5, { value: "1" })]), state([el("StaticText", "Clock", 5, 5, { value: "2" })])));
+  assert.ok(!sameLayout(state([]), state([])), "nothing readable proves nothing");
 });
