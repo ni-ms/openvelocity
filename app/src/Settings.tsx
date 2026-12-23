@@ -239,7 +239,7 @@ function Voice({ s, save }: { s: any; save: Save }) {
       </>}
     </div>
     <div className="group">
-      <Row id="knownWords" label="Names to listen for" hint="Separate with commas: people, apps, sites and terms it gets wrong. Installed apps and names from your conversations are known already." wide><Field {...field("knownWords")} placeholder="Excalidraw, FFmpeg" /></Row>
+      <Row id="knownWords" label="Names to listen for" hint="Separate with commas: people, apps, sites and terms it gets wrong. Installed apps and names from your conversations are known already." wide><Field {...field("knownWords")} placeholder="Names, comma separated" /></Row>
       <Row id="wakeWord" label="Only act when I start with" hint="Leave empty to act on every sentence." wide><Field {...field("wakeWord")} /></Row>
       <Row id="stopWords" label="Stop words" hint="Saying one of these stops the task." wide><Field {...field("stopWords")} /></Row>
     </div>

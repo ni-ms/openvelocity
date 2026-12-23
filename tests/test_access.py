@@ -35,7 +35,7 @@ class Access(unittest.TestCase):
             app = runpy.run_path(str(ROOT / 'openvelocity'))
             d, seen = app['d'], []
             with patch.dict(app['original'], app=lambda s, a: seen.append(a['name']) or 'ok'), patch.dict(app['call'].__globals__, guard=lambda: None):
-                for name, clean in [('\u200ePager', 'Pager'), ('Yahoo!', 'Yahoo!'), ('Notes (Beta)', 'Notes (Beta)'), ('Caf\u00e9 & Bar+', 'Caf\u00e9 & Bar+'), ('\u5fae\u4fe1', '\u5fae\u4fe1')]:
+                for name, clean in [('\u200ePager', 'Pager'), ('Orbit!', 'Orbit!'), ('Orbit (Beta)', 'Orbit (Beta)'), ('Caf\u00e9 & Bar+', 'Caf\u00e9 & Bar+'), ('\u4f8b\u5b50', '\u4f8b\u5b50')]:
                     app['call']('app', None, {'action': 'focus', 'name': name})
                     self.assertEqual(seen[-1], clean)
                 count = len(seen)
@@ -44,7 +44,7 @@ class Access(unittest.TestCase):
                         with self.assertRaisesRegex(d.ToolError, 'not an application name', msg=repr(bad)):
                             app['call']('app', None, {'action': action, 'name': bad})
                 with patch.object(d.sys, 'platform', 'linux'), self.assertRaises(d.ToolError):
-                    d.app_name('Notes (Beta)', True)
+                    d.app_name('Orbit (Beta)', True)
                 self.assertEqual(len(seen), count)
 
     def test_batch(self):

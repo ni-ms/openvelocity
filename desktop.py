@@ -316,7 +316,7 @@ def plain_name(name):
 
 
 def app_name(name, launch=False):
-    """An app name that is safe to pass on. Names may hold any visible character ("Yahoo!", "Notes (Beta)", other
+    """An app name that is safe to pass on. Names may hold any visible character (punctuation, brackets, other
     scripts) and are often declared with invisible ones, which are dropped. Paths, options and shell characters are refused."""
     text = name if isinstance(name, str) else ""
     text = "".join(c for c in text if unicodedata.category(c) != "Cf").strip()

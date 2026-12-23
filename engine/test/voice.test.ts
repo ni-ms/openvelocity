@@ -174,12 +174,12 @@ test("the corrected sentence is what gets carried out, and kept for the rest of 
   const commands: string[] = [], seen: string[][] = [];
   const live: any = new Live(text => commands.push(text), () => {}, async (_text, _signal, _before, readings) => {
     seen.push(readings);
-    return { complete: seen.length > 1, addressed: true, text: readings[0].replace("Exhale draw", "Excalidraw") };
+    return { complete: seen.length > 1, addressed: true, text: readings[0].replace("Loomy draw", "Lumidraw") };
   });
-  live.utterance("Open Exhale draw", ["Open Exhale draw", "Open Excalibur."]); await next(); await next();
+  live.utterance("Open Loomy draw", ["Open Loomy draw", "Open Luminary."]); await next(); await next();
   live.utterance("and draw a cat", ["and draw a cat", ""]); await next(); await next();
-  assert.deepEqual(seen, [["Open Exhale draw", "Open Excalibur."], ["Open Excalidraw and draw a cat"]]);
-  assert.deepEqual(commands, ["Open Excalidraw and draw a cat"]);
+  assert.deepEqual(seen, [["Open Loomy draw", "Open Luminary."], ["Open Lumidraw and draw a cat"]]);
+  assert.deepEqual(commands, ["Open Lumidraw and draw a cat"]);
 });
 
 test("either recognizer can hear the stop word and the wake word", async () => {
@@ -195,31 +195,31 @@ test("either recognizer can hear the stop word and the wake word", async () => {
 
 test("a correction has to sound like what was heard", () => {
   const reply = (text: unknown) => JSON.stringify({ text, complete: true, addressed: true });
-  assert.equal(readHeard(reply("Open Excalidraw and draw a cat"), ["Open sky draw and draw app", "Open Excalibra and DrawCap."]).text, "Open Excalidraw and draw a cat");
+  assert.equal(readHeard(reply("Open Lumidraw and draw a cat"), ["Open gloomy draw and draw app", "Open Lumidra and DrawCap."]).text, "Open Lumidraw and draw a cat");
   assert.equal(readHeard(reply("Sure, I will open the browser and look for that"), ["Open mail"]).text, "Open mail");
   for (const missing of ["", undefined, 5]) assert.equal(readHeard(reply(missing), ["Open mail"]).text, "Open mail");
   assert.throws(() => readHeard('{"text":"x"}', ["x"]), /Invalid speech decision/);
   assert.equal(bestReading("Open", "Open the latest report."), "Open the latest report.");
-  assert.equal(bestReading("Search for David Guetta", "Search for David Get Up"), "Search for David Guetta");
-  assert.match(hearInput(["a", "b"], { words: ["FFmpeg"] }), /FFmpeg\nReading 1: "a"\nReading 2: "b"/);
+  assert.equal(bestReading("Search for Rina Volkova", "Search for Rina Vole Cover"), "Search for Rina Volkova");
+  assert.match(hearInput(["a", "b"], { words: ["QXpeg"] }), /QXpeg\nReading 1: "a"\nReading 2: "b"/);
 });
 
 test("names come from the user's list, the conversation, the apps and the screen", () => {
-  assert.deepEqual(names("Downloaded Big Buck Bunny with yt-dlp and FFmpeg. The file is in ~/shorts/a.mp4, see GitHub. Then David Guetta's song."),
-    ["Big Buck Bunny", "FFmpeg", "GitHub", "David Guetta"]);
+  assert.deepEqual(names("Downloaded Three Red Kites with a-tool and QXpeg. The file is in ~/clips/a.mp4, see NoteHub. Then Rina Volkova's song."),
+    ["Three Red Kites", "QXpeg", "NoteHub", "Rina Volkova"]);
   assert.deepEqual(names("open the browser and scroll down"), []);
-  const list = vocabulary("Hanshake, xQc", [{ role: "user", text: "Open Strudel", t: 1 }], ["Ghostty", "strudel"], ["Window of Alan Walker"]);
-  assert.deepEqual(list, ["Hanshake", "xQc", "Strudel", "Alan Walker", "Ghostty"]);
+  const list = vocabulary("Pagerly, qZk", [{ role: "user", text: "Open Tunery", t: 1 }], ["Termix", "tunery"], ["Window of Milo Hart"]);
+  assert.deepEqual(list, ["Pagerly", "qZk", "Tunery", "Milo Hart", "Termix"]);
   assert.equal(vocabulary("", [], Array.from({ length: 300 }, (_, i) => `App${i}`)).length, 100);
 });
 
 test("the helper is told the names once they change", () => {
   const live: any = new Live(() => {}, () => {}), sent: string[] = [];
-  let words = ["Strudel"];
+  let words = ["Tunery"];
   live.words = () => words; live.tellWords();
   live.proc = { stdin: { write: (l: string) => sent.push(l) } }; live.state.ready = true;
-  live.tellWords(); live.tellWords(); words = ["FFmpeg"]; live.tellWords();
-  assert.deepEqual(sent, ['words ["Strudel"]\n', 'words ["FFmpeg"]\n']);
+  live.tellWords(); live.tellWords(); words = ["QXpeg"]; live.tellWords();
+  assert.deepEqual(sent, ['words ["Tunery"]\n', 'words ["QXpeg"]\n']);
 });
 
 test("stop is understood however often it is said, but not as part of a request", () => {
