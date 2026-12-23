@@ -1,12 +1,16 @@
 {
-  "_comment": "Model providers shown in Settings. kind: openai (OpenAI-compatible chat completions), anthropic, opencode, or an assistant signed in on this computer (claude-code, codex, antigravity). An empty model means the assistant's own default. variants: reasoning levels a model accepts although OpenCode does not list them; the planner uses \"minimal\" for ordinary steps. Add your own entries here; a matching file at ~/.openvelocity/providers.json overrides this one.",
+  "_comment": "Model providers shown in Settings. kind: openai (OpenAI-compatible chat completions), anthropic, opencode, or an assistant signed in on this computer (claude-code, codex, antigravity). An empty model means the assistant's own default. variants: reasoning levels a model accepts although OpenCode does not list them; the planner uses \"minimal\" for ordinary steps. known: what was measured about a model beforehand (style short: it overthinks with full instructions); the app learns the rest by itself. Add your own entries here; a matching file at ~/.openvelocity/providers.json overrides this one.",
   "providers": {
     "opencode": {
       "label": "OpenCode",
       "kind": "opencode",
       "baseUrl": "",
       "model": "opencode-go/subq-savant-1.4-free",
-      "variants": { "opencode-go/subq-savant-1.4-free": ["minimal"] }
+      "variants": { "opencode-go/subq-savant-1.4-free": ["minimal"] },
+      "known": {
+        "opencode-go/subq-savant-1.4-free": { "style": "short", "usualMs": 4000 },
+        "opencode/subq-savant-1.4-free": { "style": "short", "usualMs": 4000 }
+      }
     },
     "claude-code": {
       "label": "Claude Code",

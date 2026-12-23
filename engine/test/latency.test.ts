@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hedged } from "../src/providers.ts";
+import { extractJson, hedged, learnPace, patience } from "../src/providers.ts";
+import { recall } from "../src/orchestrator.ts";
+import { config } from "../src/config.ts";
 import { imageType } from "../src/opencode-server.ts";
 import { simplify, type Pt } from "../src/draw.ts";
 import { formatElements, toScreen } from "../src/orchestrator.ts";
@@ -156,4 +158,25 @@ test("after a click the engine waits for a loading page, but not for nothing", a
   const still: any = new Orchestrator(page(0) as any, new Memory(":memory:"));
   assert.equal(await still.settle(2500, (await still.observe()).ui, () => false, 250, 700), "unchanged");
   assert.ok(Date.now() - t1 < 1300);
+});
+
+test("a request is repeated once it takes much longer than usual for that model", () => {
+  assert.equal(patience("m1"), config.hedgeMs, "nothing known yet");
+  for (const ms of [9000, 60_000, 10_000]) learnPace("m1", ms);
+  assert.equal(patience("m1"), 20_000, "one slow answer does not count for much");
+  for (const ms of [500, 600, 700]) learnPace("m2", ms);
+  assert.equal(patience("m2"), 4000, "never hasty");
+  assert.equal(patience("m3", 6000), 12_000, "what is remembered about the model counts until then");
+});
+
+test("a shell command with a backslash does not make the reply unusable", () => {
+  assert.deepEqual(extractJson(String.raw`{"text":"find . \( -name \"*.log\" \) C:\\x\n\u0041"}`), { text: 'find . \\( -name "*.log" \\) C:\\x\nA' });
+  assert.throws(() => extractJson('{"text": oops}'));
+});
+
+test("the model is told the whole text it typed, the panel a short one", () => {
+  const text = "find ~/Desktop ~/Downloads -type f -name '*.log' -mtime -7";
+  assert.equal(recall({ do: "type", text }, new Map()), `Type ${JSON.stringify(text)}`);
+  assert.match(recall({ do: "paste", text: "a".repeat(900) }, new Map()), /^Paste "a{300}" and the remaining 600 characters$/);
+  assert.equal(recall({ do: "key", keys: "return" }, new Map()), "Press return");
 });

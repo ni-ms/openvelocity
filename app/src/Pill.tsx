@@ -6,9 +6,10 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { known, load, onTauriEvent, post, share, startDrag, stream, tauri, until, type LiveState, type Run, type Session } from "./api";
 import { doing } from "./ChainOfThought";
+import { ChatMemory } from "./ChatMemory";
 import Hints from "./Hints";
 import Icon, { Grip, Logo } from "./Icon";
-import Settings from "./Settings";
+import Settings, { showTab } from "./Settings";
 import { KEYS, tip } from "./shortcuts";
 import { BUSY, Thread } from "./Thread";
 import "./panel.css";
@@ -32,6 +33,7 @@ export default function Pill() {
   const [roomy, setRoomy] = useState(false); // the window is large enough for it, so it can come in
   const [typing, setTyping] = useState(false); // in the bar itself
   const [view, setView] = useState<View>("task");
+  const [notesOf, setNotesOf] = useState<string | null>(null); // the chat whose memory is shown instead of its messages
   const [err, setErr] = useState("");
   const [switching, setSwitching] = useState(false);
   const [anchor, setAnchor] = useState<Anchor>({ up: true, right: true });
@@ -41,6 +43,7 @@ export default function Pill() {
   useEffect(() => { for (const path of ["/api/settings", "/api/providers", "/api/sessions"]) load(path).catch(() => {}); }, []);
 
   const session = selected ? runs[selected] : undefined;
+  const showNotes = Boolean(session && notesOf === session.id);
   const active = session && BUSY.has(session.state) ? session : undefined;
   // The helpers of this task. The same object as before unless one of them changed, so the thread can skip redrawing.
   const last = useRef<Record<string, Run>>({});
@@ -126,12 +129,12 @@ export default function Pill() {
   useLayoutEffect(() => {
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     root.current?.querySelector(".panel-body")?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: "ease-out" });
-  }, [view, selected]);
+  }, [view, selected, showNotes]);
 
   // Out of the way as soon as work starts, and back when a plan needs your approval.
   const working = active?.state === "planning" || active?.state === "running", approving = active?.state === "review" || Boolean(active?.steps.some((s) => s.part && s.state === "blocked"));
   useEffect(() => { if (working) setOpen(false); }, [working]);
-  useEffect(() => { if (approving) { setView("task"); setOpen(true); } }, [approving]);
+  useEffect(() => { if (approving) { setView("task"); setNotesOf(null); setOpen(true); } }, [approving]);
 
   const openSession = useCallback(async (id: string | null, show = true) => {
     setSwitching(true); setErr("");
@@ -149,7 +152,7 @@ export default function Pill() {
     try {
       // While it works, this redirects the running task; otherwise it continues the task.
       const run = await post<Run>(to ? `/api/runs/${to}/continue` : "/api/run", { text, review });
-      keep(run); setSelected(run.id);
+      keep(run); setSelected(run.id); setNotesOf(null);
       return true;
     } catch (e: any) { setErr(e.message); return false; }
     finally { setSwitching(false); }
@@ -162,6 +165,8 @@ export default function Pill() {
     before.current = open ? view : "task";
     setView("settings"); setOpen(true);
   };
+  const openNotes = useCallback(() => setNotesOf(selected), [selected]);
+  const openLasting = useCallback(() => { before.current = "task"; showTab("Memory"); setView("settings"); }, []);
   const toggle = () => { if (!open) setView("task"); setOpen(!open); };
 
   // The bar's text: type there. With the task open, its own box is the place.
@@ -211,9 +216,12 @@ export default function Pill() {
               <div className="head">
                 <button className="gbtn plain square" aria-label="All tasks" {...tip("All tasks", KEYS.tasks)} onClick={() => setView("tasks")}><Icon name="chevron" point="left" /></button>
                 <h1 title={session?.request}>{session?.request ?? "New task"}</h1>
+                {session && <button className="gbtn notes" aria-pressed={showNotes} aria-label={`Memory of this chat, ${session.memory?.length ?? 0} items`} {...tip(showNotes ? "Back to the chat" : "What it remembers in this chat")}
+                  onClick={() => setNotesOf(showNotes ? null : session.id)}><Icon name="book" />{session.memory?.length || null}</button>}
                 {session && newTask}
               </div>
-              {session && <Thread key={`thread-${session.id}`} run={session} helpers={helpers} />}
+              {session && (showNotes ? <ChatMemory run={session} keep={keep} onLasting={openLasting} />
+                : <Thread key={`thread-${session.id}`} run={session} helpers={helpers} onNotes={openNotes} onLasting={openLasting} />)}
               <Composer key={`composer-${selected}`} state={session?.state} disabled={switching} send={send} />
               {err && <div className="error-text" role="alert">{err}</div>}
             </>)}

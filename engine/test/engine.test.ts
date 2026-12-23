@@ -180,7 +180,7 @@ test("autonomy: preference questions are pushed back to the agent; real blockers
   srv.close();
   assert.equal(run.state, "done", "finished without asking the user");
   assert.equal(run.messages.filter((m) => m.role === "agent").length, 1, "only the summary, no question");
-  assert.match(prompts[1], /Don't ask: the user wants you to decide/);
+  assert.match(prompts[1], /Settle it yourself if you can/);
 });
 
 import { voiceTarget, speechContext, FOLLOW_UP_MS } from "../src/voice.ts";
@@ -322,7 +322,7 @@ test("model-driven decisions: no duplicate effort call, blockers and no_action",
   assert.equal(run.state, "asking");
   assert.equal(run.messages.at(-1)?.text, "What's the account password?");
   assert.equal(run.modelCalls, 2);
-  assert.match(prompts[1], /Don't ask: the user wants you to decide/);
+  assert.match(prompts[1], /Settle it yourself if you can/);
 
   // "thanks" style follow-up: the model says no action is needed, so it may finish without acting.
   let m = 0; const t2 = [{ no_action: true, done: true, summary: "You're welcome." }];
@@ -345,28 +345,6 @@ test("self-improvement: lessons are saved, ranked by app and request, and scored
   mem.markLessons([id], false); mem.markLessons([id], false); mem.markLessons([id], false);
   assert.ok(!mem.lessons().some((l) => l.id === id), "lessons that keep failing are dropped");
 
-  // In a run: the model reports a lesson after research; the next similar task sees it in its prompt.
-  const prompts: string[] = [];
-  const turns = [
-    { actions: [{ do: "key", keys: "cmd+e" }], lessons: ["to export the sheet, use File > Export, not cmd+e"] },
-    { done: true, evidence: "state 1", answer: "Exported." },
-    { actions: [{ do: "key", keys: "cmd+shift+e" }] },
-    { done: true, evidence: "state 3", answer: "Exported again." },
-  ];
-  let n = 0;
-  const srv = http.createServer((req, res) => { let b = ""; req.on("data", (d) => (b += d)); req.on("end", () => { prompts.push(b); res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(turns[n++]) } }] })); }); });
-  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
-  const cfg = { kind: "openai" as const, baseUrl: `http://127.0.0.1:${(srv.address() as any).port}`, apiKey: "x", model: "fake" };
-  let screen = 0; // the screen changes after each action
-  const desktop: any = { call: async (nm: string) => (nm === "ui_elements" ? JSON.stringify({ app: "SheetApp", elements: [{ role: "AXButton", name: `state ${screen++}`, center: [1, 1], size: [5, 5] }] }) : "ok"), callFull: async () => ({ text: "", images: [] }) };
-  const mem2 = new Memory(":memory:");
-  const orch = new Orchestrator(desktop, mem2);
-  await orch.runTask(orch.create("export this sheet"), cfg, false);
-  assert.equal(mem2.lessons().length, 1);
-  await orch.runTask(orch.create("export the sheet as a file"), cfg, false);
-  srv.close();
-  assert.match(JSON.parse(prompts[2]).messages[1].content, /Lessons from earlier tasks:\n- SheetApp: to export the sheet, use File > Export/);
-  assert.equal(mem2.lessons()[0].uses, 1); assert.ok(mem2.lessons()[0].score > 1, "used in a task that worked -> more trusted");
 });
 
 test("no progress: an unchanged screen after acting is reported as a failure", async () => {

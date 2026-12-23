@@ -5,7 +5,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { WebSocketServer } from "ws";
 import { Desktop, cli } from "./desktop.ts";
 import { Memory } from "./memory.ts";
-import { Orchestrator, SYSTEM_PROMPT, type Run } from "./orchestrator.ts";
+import { Orchestrator, instructions, type Run } from "./orchestrator.ts";
 import { PRESETS, listModels, chat, ownLogin, prepare, readThinking, type ProviderConfig } from "./providers.ts";
 import * as assistants from "./assistants.ts";
 import * as ocServer from "./opencode-server.ts";
@@ -45,7 +45,7 @@ function settings() {
     // How many windows it may work in at once, for separate tasks and for parts of one.
     parallel: Math.min(4, Math.max(1, Math.round(Number(s.parallel ?? 3)) || 1)),
     pip: (["off", "background", "always"].includes(s.pip) ? s.pip : "background") as "off" | "background" | "always",
-    takeover: s.takeover ?? true, blockedApps: s.blockedApps ?? "",
+    learn: s.learn !== false, takeover: s.takeover ?? true, blockedApps: s.blockedApps ?? "",
     logging: s.logging !== false,
   };
 }
@@ -99,6 +99,7 @@ orch.on("run", () => { if ([...orch.runs.values()].some((r) => BUSY.includes(r.s
 // mouse alone leaves it on: you may be on your way to the mic button.
 takeover.on("human", (kind, pid) => { if (settings().takeover && orch.takeOver(kind, pid) && kind !== "move") live.stop(); });
 
+orch.learns = () => settings().learn;
 orch.background = () => settings().background;
 orch.parallel = () => settings().parallel;
 orch.newDesktop = () => new Desktop();
@@ -267,10 +268,34 @@ const server = http.createServer(async (req, res) => {
       orch.continueRun(run, text, cfg, Boolean(b.review) || !settings().autoApprove);
       return send(200, runView(run));
     }
+    c = p.match(/^\/api\/runs\/([\w-]+)\/memory(?:\/(\w+))?$/); // what this conversation keeps in mind
+    if (c && (req.method === "POST" ? !c[2] : c[2] && ["PUT", "DELETE"].includes(req.method ?? ""))) {
+      const text = req.method === "DELETE" ? "" : String((await body(req)).text ?? "").trim();
+      if (!text && req.method !== "DELETE") return send(400, { error: "text required" });
+      const run = orch.runs.get(c[1]) ?? orch.restore(memory.getRun(c[1]));
+      if (!run) return send(404, { error: "no such session" });
+      orch.editMemory(run, c[2], text);
+      return send(200, runView(run));
+    }
     if (p === "/api/providers" && req.method === "GET") return send(200, Object.entries(PRESETS).map(([id, v]) => ({ id, label: v.label, kind: v.kind, ownLogin: ownLogin(v.kind), model: v.model, hasBaseUrl: Boolean(v.baseUrl) })));
     if (p === "/api/logs" && req.method === "GET") return send(200, { dir: LOG_DIR, file: currentLogFile() });
     if (p === "/api/log" && req.method === "POST") { const b = await body(req); log(`ui.${String(b.event ?? "event").slice(0, 40)}`, { window: b.window, ...(b.data ?? {}) }, b.level === "error" ? "error" : "info"); return send(200, { ok: true }); }
     if (p === "/api/lessons" && req.method === "GET") return send(200, memory.lessons());
+    if (p === "/api/profile" && ["GET", "PUT"].includes(req.method ?? "")) { // what is known about the model in use
+      const s = settings(), cfg = { kind: PRESETS[s.provider].kind, model: s.model };
+      if (req.method === "PUT") {
+        const { choice } = await body(req);
+        if (!["auto", "full", "short"].includes(choice)) return send(400, { error: "choice must be auto, full or short" });
+        orch.profiles.choose(cfg, choice); broadcast({ type: "lessons" }); warmUp();
+      }
+      return send(200, { ...orch.profiles.view(cfg), name: s.model ? s.model.split("/").at(-1) : `${PRESETS[s.provider].label} default` });
+    }
+    if (p === "/api/lessons" && req.method === "POST") {
+      const text = String((await body(req)).text ?? "").trim();
+      if (!text) return send(400, { error: "text required" });
+      memory.addLesson("", text, "user"); broadcast({ type: "lessons" });
+      return send(200, { ok: true });
+    }
     const lm = p.match(/^\/api\/lessons\/(\d+)$/);
     if (lm && req.method === "DELETE") { memory.deleteLesson(Number(lm[1])); broadcast({ type: "lessons" }); return send(200, { ok: true }); }
     if (lm && req.method === "PUT") { const b = await body(req); memory.editLesson(Number(lm[1]), String(b.text ?? "")); broadcast({ type: "lessons" }); return send(200, { ok: true }); }
@@ -363,7 +388,7 @@ function warmUp(): void {
   // A task that is still running keeps the planner it started with.
   if (warmed && warmed !== cfg?.kind && ![...orch.runs.values()].some((r) => BUSY.includes(r.state))) { assistants.stop(); ocServer.stop(); }
   warmed = cfg?.kind ?? "";
-  if (cfg) prepare(cfg, SYSTEM_PROMPT).catch((e) => log("planner.not_ready", { kind: cfg.kind, error: e }, "warn"));
+  if (cfg) prepare(cfg, instructions(orch.profiles.style(cfg)).system).catch((e) => log("planner.not_ready", { kind: cfg.kind, error: e }, "warn"));
 }
 warmUp();
 

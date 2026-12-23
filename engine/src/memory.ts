@@ -19,6 +19,9 @@ export class Memory {
       CREATE TABLE IF NOT EXISTS lessons (id INTEGER PRIMARY KEY AUTOINCREMENT, app TEXT NOT NULL, text TEXT NOT NULL,
         score REAL NOT NULL DEFAULT 1, uses INTEGER NOT NULL DEFAULT 0, created_at INTEGER, last_used_at INTEGER, UNIQUE(app, text));
     `);
+    this.db.exec("CREATE TABLE IF NOT EXISTS models (id TEXT PRIMARY KEY, data TEXT NOT NULL)");
+    // 'model': what helps one model, only ever given to that one (app holds its id). 'user': a fact about the user, for every task. 'lesson': how something is done, for tasks it fits.
+    if (!this.db.prepare("PRAGMA table_info(lessons)").all().some((c: any) => c.name === "kind")) this.db.exec("ALTER TABLE lessons ADD COLUMN kind TEXT NOT NULL DEFAULT 'lesson'");
   }
   get(key: string): string | undefined {
     return (this.db.prepare("SELECT value FROM settings WHERE key=?").get(key) as any)?.value;
@@ -31,10 +34,23 @@ export class Memory {
       .run(r.id, r.request, JSON.stringify(r.graph), r.outcome, r.total_ms, r.model_calls, r.tokens, r.planner, Date.now());
   }
   // ---- Lessons: what the agent figured out (by research or after a failure), reused next time.
-  addLesson(app: string, text: string): void {
+  /** Returns whether it is new. */
+  addLesson(app: string, text: string, kind: "lesson" | "user" | "model" = "lesson"): boolean {
     const t = text.trim().replace(/\s+/g, " ").slice(0, 400);
-    if (t.length < 12) return;
-    this.db.prepare("INSERT INTO lessons(app,text,created_at) VALUES(?,?,?) ON CONFLICT(app,text) DO UPDATE SET score=score+0.5").run(app || "", t, Date.now());
+    if (t.length < (kind === "user" ? 3 : 12)) return false;
+    const known = this.db.prepare("SELECT id FROM lessons WHERE app=? AND text=?").get(app || "", t);
+    this.db.prepare("INSERT INTO lessons(app,text,created_at,kind) VALUES(?,?,?,?) ON CONFLICT(app,text) DO UPDATE SET score=score+0.5").run(app || "", t, Date.now(), kind);
+    return !known;
+  }
+  /** What helps this model, the most proven first. Few and short, or they would slow it down. */
+  modelRules(model: string, limit = config.rulesPerModel): { id: number; text: string }[] {
+    return this.db.prepare("SELECT id, text FROM lessons WHERE kind='model' AND app=? AND score > 0 ORDER BY score DESC, id DESC LIMIT ?").all(model, limit) as any[];
+  }
+  model(id: string): string | undefined { return (this.db.prepare("SELECT data FROM models WHERE id=?").get(id) as any)?.data; }
+  setModel(id: string, data: string): void { this.db.prepare("INSERT INTO models(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data").run(id, data); }
+  /** What is known about the user, newest first. */
+  aboutUser(limit = config.factsAboutUser): string[] {
+    return this.db.prepare("SELECT text FROM lessons WHERE kind='user' ORDER BY id DESC LIMIT ?").all(limit).map((r: any) => r.text);
   }
   /** Newest lesson id: marks what was already known when a task starts (clock ties can't confuse it). */
   lastLessonId(): number {
@@ -43,9 +59,9 @@ export class Memory {
   /** Lessons most likely to help: same app first, then word overlap with the request, then track record. */
   relevantLessons(app: string, request: string, limit = 8, maxId = Infinity): { id: number; app: string; text: string }[] {
     const words = new Set(tokens(request));
-    const rows = (this.db.prepare("SELECT id, app, text, score FROM lessons WHERE score > 0").all() as any[]).filter((r) => r.id <= maxId);
+    const rows = (this.db.prepare("SELECT id, app, text, score FROM lessons WHERE score > 0 AND kind='lesson'").all() as any[]).filter((r) => r.id <= maxId);
     return rows.map((r) => {
-      const overlap = new Set(tokens(r.text).filter((w) => words.has(w))).size;
+      const overlap = new Set(tokens(`${r.app} ${r.text}`).filter((w) => words.has(w))).size;
       const sameApp = app && r.app && r.app.toLowerCase() === app.toLowerCase() ? 3 : 0;
       return { r, rank: overlap ? sameApp + overlap + Math.min(r.score, 5) * 0.3 : 0 };
     }).filter((x) => x.rank >= 1.5).sort((a, b) => b.rank - a.rank).slice(0, limit).map(({ r }) => ({ id: r.id, app: r.app, text: r.text }));
@@ -56,7 +72,7 @@ export class Memory {
     for (const id of ids) st.run(Date.now(), id);
     this.db.prepare("DELETE FROM lessons WHERE score <= ?").run(config.lessonDropScore);
   }
-  lessons(): any[] { return this.db.prepare("SELECT id, app, text, score, uses, created_at, last_used_at FROM lessons ORDER BY app COLLATE NOCASE, score DESC, created_at DESC").all(); }
+  lessons(): any[] { return this.db.prepare("SELECT id, app, text, kind, score, uses, created_at, last_used_at FROM lessons ORDER BY app COLLATE NOCASE, score DESC, created_at DESC").all(); }
   editLesson(id: number, text: string): void {
     const t = text.trim().replace(/\s+/g, " ").slice(0, 400);
     if (t) this.db.prepare("UPDATE lessons SET text=? WHERE id=?").run(t, id);

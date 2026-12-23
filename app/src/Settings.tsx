@@ -9,6 +9,7 @@ import { tip } from "./shortcuts";
 const TABS = [["Planner", "planner"], ["Desktop", "screen"], ["Voice", "mic"], ["Memory", "book"], ["Logs", "file"]] as const satisfies readonly (readonly [string, IconName])[];
 type Tab = typeof TABS[number][0];
 let lastTab: Tab = "Planner"; // reopen where you left off
+export const showTab = (tab: Tab): void => { lastTab = tab; };
 
 export default function Settings({ onBack }: { onBack: () => void }) {
   const [tab, setTab] = useState<Tab>(lastTab);
@@ -51,8 +52,8 @@ export default function Settings({ onBack }: { onBack: () => void }) {
         </button>))}
     </div>
     <div className="settings" key={tab} id="settings-body" role="tabpanel" aria-labelledby={`tab-${tab}`}>
-      {tab === "Memory" ? <Lessons /> : !s ? <span className="hint">Loading</span>
-        : tab === "Planner" ? <Planner saved={s} save={save} /> : tab === "Desktop" ? <Desktop s={s} save={save} say={say} />
+      {!s ? <span className="hint">Loading</span>
+        : tab === "Memory" ? <Memory s={s} save={save} /> : tab === "Planner" ? <Planner saved={s} save={save} /> : tab === "Desktop" ? <Desktop s={s} save={save} say={say} />
         : tab === "Voice" ? <Voice s={s} save={save} /> : <Logs s={s} save={save} />}
     </div>
   </>);
@@ -157,7 +158,7 @@ function Planner({ saved, save }: { saved: any; save: Save }) {
             </Select>
           ) : text("model", ownLogin ? "Default" : "Model id")}
         </Row>
-        {offered.length > 0 && <Row id="thinking" label="Thinking" hint={thinking === "auto" ? "Quick, and longer after a step goes wrong." : level?.hint} wide>
+        {offered.length > 0 && <Row id="thinking" label="Thinking" hint={thinking === "auto" ? "Fastest. Thinks longer only after a step goes wrong." : level?.hint ?? "Before every step. Automatic is faster."} wide>
           <Select id="thinking" value={thinking} set={set("thinking")}>
             <option value="auto">Automatic</option>
             {!level && thinking !== "auto" && <option value={thinking}>{thinking}</option>}
@@ -244,6 +245,15 @@ function Voice({ s, save }: { s: any; save: Save }) {
       <Row id="stopWords" label="Stop words" hint="Saying one of these stops the task." wide><Field {...field("stopWords")} /></Row>
     </div>
     <p className="hint">Changes apply the next time you turn the mic on.</p>
+  </>);
+}
+
+function Memory({ s, save }: { s: any; save: Save }) {
+  return (<>
+    <div className="group">
+      <Switch id="learn" label="Update memory after each request" hint="One short extra model request, for the chat and for later." on={s.learn} set={(on) => save({ learn: on })} />
+    </div>
+    <Lessons />
   </>);
 }
 

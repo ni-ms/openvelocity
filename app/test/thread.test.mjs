@@ -25,6 +25,11 @@ test("the task thread shows expandable work, legacy steps included, then the rep
     const open = [...renderToStaticMarkup(createElement(Thread, { run: { ...run, error: undefined, state: "review" } })).matchAll(/<details class="round" open/g)];
     assert.equal(open.length, 1);
 
+    // What was added to its memory shows under the reply, until the next request.
+    const kept = { ...run, error: undefined, state: "done", remembered: { t: 9, notes: ["The file is in Downloads", "Second"], lasting: ["Prefers PDF"] } };
+    assert.match(renderToStaticMarkup(createElement(Thread, { run: kept })), /Remembered in this chat: The file is in Downloads.*and 1 more.*Learned for later: Prefers PDF/);
+    assert.doesNotMatch(renderToStaticMarkup(createElement(Thread, { run: { ...kept, messages: [...kept.messages, { role: "user", text: "Next", t: 10 }] } })), /Remembered in this chat/);
+
     // Slow parts are named without opening anything. Time spent waiting for the person is not work.
     const slow = { ...run, error: undefined, state: "done", steps: [], thoughts: [{ ...run.thoughts[0], phases: [{ kind: "think", ms: 12_000, why: "The model was slow." }, { kind: "load", ms: 3000 }, { kind: "you", ms: 60_000 }] }] };
     const html = renderToStaticMarkup(createElement(Thread, { run: slow }));

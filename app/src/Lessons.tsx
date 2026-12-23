@@ -1,23 +1,57 @@
-// Memory: everything the agent has learned (from research or after a mistake), grouped by app.
-// Updates live as new lessons are learned or scored; each one can be edited or forgotten.
+// Lasting memory: what the agent knows about you and has learned from its tasks, grouped by app.
+// Updates live as things are learned or scored; each one can be edited or forgotten.
 import { useEffect, useMemo, useState } from "react";
-import { api, known, load, stream, until } from "./api";
+import { api, known, load, post, stream, until } from "./api";
+import Icon from "./Icon";
+import { AddMemory, MemoryRow } from "./MemoryRow";
 
-interface Lesson { id: number; app: string; text: string; score: number; uses: number; created_at: number; last_used_at: number | null }
+interface Lesson { id: number; app: string; text: string; kind: string; score: number; uses: number; created_at: number; last_used_at: number | null }
 
 const ago = (t?: number | null) => {
   if (!t) return "never";
   const s = Math.round((Date.now() - t) / 1000);
   return s < 60 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`;
 };
+const YOU = "About you";
+
+interface Profile { id: string; name: string; choice: string; style: string; why?: string; before?: number; usualMs?: number; steps: number; slips: number }
+const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+function reason(p: Profile): string {
+  if (p.choice !== "auto") return "Your choice.";
+  if (p.why === "start") return "Short ones, because it overthinks with full ones.";
+  if (p.why === "slow") return `Short ones, because a step took it ${p.before ? seconds(p.before) : "too long"} with full ones.`;
+  if (p.why === "no-gain") return "Full ones. Short ones were tried and were not faster.";
+  if (p.why === "worse") return "Full ones. Short ones were tried and led to more mistakes.";
+  return "Full ones. If this model turns out slow, it tries short ones and keeps them only if they help.";
+}
+
+/** What it learned about the model in use. Every model has its own, and none of it is used for another. */
+function ModelMemory({ profile: p, rules, change, refresh }: { profile: Profile; rules: Lesson[]; change: (choice: string) => void; refresh: () => unknown }) {
+  return (
+    <section className="lessons">
+      <h2>{p.name} <span className="hint">only for this model</span></h2>
+      <div className="group">
+        <div className="row">
+          <label htmlFor="style">Instructions<span className="hint">{reason(p)}{p.steps > 0 && p.usualMs ? ` Usually ${seconds(p.usualMs)} per step, ${p.slips} of the last ${p.steps} had to be corrected.` : ""}</span></label>
+          <div className="control"><span className="select"><select id="style" className="input" value={p.choice} onChange={(e) => change(e.target.value)}>
+            <option value="auto">Automatic</option><option value="full">Full</option><option value="short">Short</option>
+          </select><Icon name="chevron" point="down" /></span></div>
+        </div>
+        {rules.map((l) => <MemoryRow key={l.id} text={l.text} hint={`Learned from its mistakes ${ago(l.created_at)}`}
+          save={(text) => api(`/api/lessons/${l.id}`, { method: "PUT", body: { text } }).then(refresh)} forget={() => api(`/api/lessons/${l.id}`, { method: "DELETE" }).then(refresh)} />)}
+      </div>
+    </section>
+  );
+}
 
 export default function Lessons() {
   const [list, setList] = useState<Lesson[] | null>(() => known("/api/lessons") ?? null);
   const [q, setQ] = useState("");
-  const [editing, setEditing] = useState<number | null>(null);
-  const [draft, setDraft] = useState("");
 
-  const refresh = () => load<Lesson[]>("/api/lessons").then(setList).catch(() => setList([]));
+  const [profile, setProfile] = useState<Profile | null>(() => known("/api/profile") ?? null);
+
+  const refresh = () => Promise.all([load<Lesson[]>("/api/lessons").then(setList).catch(() => setList([])), load<Profile>("/api/profile").then(setProfile).catch(() => {})]);
+  const change = (choice: string) => { api<Profile>("/api/profile", { method: "PUT", body: { choice } }).then(setProfile).catch(refresh); };
   useEffect(() => {
     refresh();
     return until(stream(["lessons"], refresh));
@@ -25,47 +59,33 @@ export default function Lessons() {
 
   const groups = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    const g = new Map<string, Lesson[]>();
+    const g = new Map<string, Lesson[]>([[YOU, []]]); // always first
     for (const l of list ?? []) {
+      if (l.kind === "model") continue; // shown with the model it belongs to
       if (needle && !`${l.app} ${l.text}`.toLowerCase().includes(needle)) continue;
-      const k = l.app || "Any app";
+      const k = l.kind === "user" ? YOU : l.app || "Any app";
       g.set(k, [...(g.get(k) ?? []), l]);
     }
-    return [...g.entries()];
+    return [...g.entries()].filter(([, items]) => items.length);
   }, [list, q]);
 
-  const save = async (id: number) => { await api(`/api/lessons/${id}`, { method: "PUT", body: { text: draft } }); setEditing(null); refresh(); };
-  const forget = (id: number) => api(`/api/lessons/${id}`, { method: "DELETE" }).then(refresh);
-  const total = list?.length ?? 0;
+  const total = list?.filter((l) => l.kind !== "model").length ?? 0;
 
   return (<>
-    <p className="hint">What OpenVelocity worked out by researching or after a mistake. It uses these in later tasks and drops ones that keep failing.</p>
-    {total > 0 && <input className="input" type="search" aria-label="Search memory" placeholder={`Search memory (${total} ${total === 1 ? "item" : "items"})`} value={q} onChange={(e) => setQ(e.target.value)} />}
+    <p className="hint">What it knows about you and has worked out in your tasks. It uses this in every chat and drops ways that keep failing. What only matters in one chat is behind the book button there.</p>
+    {profile && <ModelMemory profile={profile} rules={(list ?? []).filter((l) => l.kind === "model" && l.app === profile.id)} change={change} refresh={refresh} />}
+    <AddMemory placeholder="Something it should always know" add={(text) => post("/api/lessons", { text }).then(refresh)} />
+    {total > 5 && <input className="input" type="search" aria-label="Search memory" placeholder={`Search memory (${total} items)`} value={q} onChange={(e) => setQ(e.target.value)} />}
     {list === null && <div className="empty">Loading</div>}
-    {list && total === 0 && <div className="empty">Nothing saved yet. Items appear here after it researches something or recovers from a mistake.</div>}
+    {list && total === 0 && <div className="empty">Nothing saved yet. After each request it adds what will help later.</div>}
     {total > 0 && groups.length === 0 && <div className="empty">Nothing matches "{q}".</div>}
     {groups.map(([app, items]) => (
       <section key={app} className="lessons">
         <h2>{app} <span className="hint">{items.length}</span></h2>
         <div className="group">
-          {items.map((l) => (
-            <div key={l.id} className="lesson">
-              {editing === l.id ? (
-                <form onSubmit={(e) => { e.preventDefault(); save(l.id); }}>
-                  <input className="input" autoFocus aria-label="Memory text" value={draft} onChange={(e) => setDraft(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); setEditing(null); } }} />
-                  <button className="gbtn" type="button" onClick={() => setEditing(null)}>Cancel</button>
-                  <button className="gbtn solid" type="submit" disabled={!draft.trim()}>Save</button>
-                </form>
-              ) : (<>
-                <div className="lesson-text">{l.text}
-                  <span className="hint">{l.score >= 2 ? "Proven" : l.score <= 0 ? "Doubtful" : "New"}, used {l.uses} {l.uses === 1 ? "time" : "times"}, learned {ago(l.created_at)}</span>
-                </div>
-                <button className="gbtn" onClick={() => { setEditing(l.id); setDraft(l.text); }}>Edit</button>
-                <button className="gbtn" onClick={() => forget(l.id)}>Forget</button>
-              </>)}
-            </div>
-          ))}
+          {items.map((l) => <MemoryRow key={l.id} text={l.text}
+            hint={l.kind === "user" ? `Saved ${ago(l.created_at)}` : `${l.score >= 2 ? "Proven" : l.score <= 0 ? "Doubtful" : "New"}, used ${l.uses} ${l.uses === 1 ? "time" : "times"}, learned ${ago(l.created_at)}`}
+            save={(text) => api(`/api/lessons/${l.id}`, { method: "PUT", body: { text } }).then(refresh)} forget={() => api(`/api/lessons/${l.id}`, { method: "DELETE" }).then(refresh)} />)}
         </div>
       </section>
     ))}

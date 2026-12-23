@@ -92,8 +92,20 @@ details[open] > summary > .icon-chevron { transform: rotate(90deg); }
 .step.waiting, .step.skipped { color: var(--dim); }
 .step.running { font-weight: 500; }
 
+/* Memory */
+.gbtn.notes { padding: 0 9px; font-variant-numeric: tabular-nums; }
+.remembered { width: 100%; display: flex; align-items: flex-start; gap: 8px; padding: 4px 6px; margin: 0 -4px; border: 0; border-radius: 8px; background: none; color: var(--dim); font-size: 12px; line-height: 16px; text-align: left; }
+.remembered:hover { background: var(--hover); color: var(--text); }
+.chat-memory { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 16px 14px; display: flex; flex-direction: column; gap: 12px; }
+.chat-memory > * { flex: none; }
+.chat-memory .empty { padding: 0; }
+.memory-add { display: flex; align-items: center; gap: 8px; }
+.memory-add .input { flex: 1; min-width: 0; }
+.link { align-self: flex-start; padding: 0; border: 0; background: none; color: var(--accent); font-size: 12px; }
+.link:hover { text-decoration: underline; }
+
 .composer { flex: none; display: grid; gap: 10px; padding: 10px 12px 12px; }
-.thread + .composer { border-top: 1px solid var(--line); }
+.thread + .composer, .chat-memory + .composer { border-top: 1px solid var(--line); }
 .composer-foot { display: flex; align-items: center; gap: 10px; }
 .keys { margin-left: auto; white-space: nowrap; }
 .seg { flex: none; display: inline-flex; padding: 3px; border-radius: 10px; background: rgba(255, 255, 255, .06); border: 1px solid var(--line); }
@@ -142,11 +154,12 @@ details[open] > summary > .icon-chevron { transform: rotate(90deg); }
 .settings .empty { padding: 0; }
 .lessons { display: grid; gap: 8px; }
 .lessons h2 { font-weight: 600; }
+.row + .lesson { border-top: 1px solid var(--line); }
 .lesson, .lesson form { display: flex; align-items: center; gap: 8px; }
 .lesson { padding: 10px 14px; }
 .lesson form { flex: 1; }
 .lesson-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.lesson-text .hint { display: block; }
+.lesson-text .hint, .lesson-text .error-text { display: block; }
 
 
 /* So does a new tab of the settings. */

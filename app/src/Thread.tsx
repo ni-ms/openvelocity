@@ -120,8 +120,16 @@ const Bubble = memo(({ message: m }: { message: Message }) => (
   </div>
 ));
 
+/** What was added to its memory after the last request, so you see that and what it remembers. */
+function Remembered({ run, onNotes, onLasting }: { run: Run; onNotes?: () => void; onLasting?: () => void }) {
+  const { notes, lasting } = run.remembered!;
+  const line = (title: string, texts: string[], open?: () => void) => texts.length > 0 &&
+    <button className="remembered" onClick={open}><Icon name="book" /><span>{title}: {texts[0]}{texts.length > 1 && ` (and ${texts.length - 1} more)`}</span></button>;
+  return <div role="status">{line("Remembered in this chat", notes, onNotes)}{line("Learned for later", lasting, onLasting)}</div>;
+}
+
 const NONE = {};
-export const Thread = memo(function Thread({ run, helpers = NONE }: { run: Run; helpers?: Record<string, Run> }) {
+export const Thread = memo(function Thread({ run, helpers = NONE, onNotes, onLasting }: { run: Run; helpers?: Record<string, Run>; onNotes?: () => void; onLasting?: () => void }) {
   const box = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const items = timeline(run);
@@ -133,7 +141,7 @@ export const Thread = memo(function Thread({ run, helpers = NONE }: { run: Run; 
   useEffect(() => {
     const el = box.current;
     if (el && (pinned.current || run.state === "review")) el.scrollTop = el.scrollHeight;
-  }, [run.messages.length, run.steps.length, run.thoughts?.length, run.state]);
+  }, [run.messages.length, run.steps.length, run.thoughts?.length, run.state, run.remembered?.t]);
   return (<Helpers.Provider value={helpers}>
     <div ref={box} className="thread" onScroll={(e) => {
       const el = e.currentTarget;
@@ -145,6 +153,7 @@ export const Thread = memo(function Thread({ run, helpers = NONE }: { run: Run; 
       {run.error && run.messages.at(-1)?.text !== run.error && <div className="message agent"><div className="bubble" data-kind="error">{run.error}</div></div>}
       {run.error && /desktop access is off/i.test(run.error) && (
         <div className="actions"><button className="gbtn" onClick={() => post("/api/access", { on: true }).then(act("continue", { text: "Desktop access is on now, try again." }))}>Turn on and retry</button></div>)}
+      {run.remembered && !BUSY.has(run.state) && run.remembered.t > (run.messages.findLast((m) => m.role === "user")?.t ?? 0) && <Remembered run={run} onNotes={onNotes} onLasting={onLasting} />}
       {run.state === "paused" && <div className="status" role="status"><Icon name="pause" />Paused while you use the computer. Press Resume, or type what to do next.</div>}
       {run.state === "review" && !blocked && (
         <div className="actions">

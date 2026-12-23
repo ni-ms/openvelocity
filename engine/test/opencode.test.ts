@@ -25,9 +25,10 @@ http.createServer(async (req, res) => {
   }
   if (req.url.startsWith("/api/model")) return res.end(JSON.stringify({data:[{providerID:"test",id:"model",name:"Test Model",variants:[{id:"max"},{id:"low"}],capabilities:{input:["text","image"]}},{providerID:"test",id:"plain",capabilities:{input:["text"]}}]}));
   if (req.method === "DELETE" || req.url.endsWith("/wait") || req.url.endsWith("/interrupt")) return res.writeHead(204).end();
+  if (req.url.includes("/message") && globalThis.silent-- > 0) return res.end(JSON.stringify({data:[{type:"assistant",content:[]}]}));
   if (req.url.includes("/message")) return res.end(JSON.stringify({data:[{type:"idle"},{type:"assistant",content:[{type:"reasoning",text:"no"},{type:"text",text:"saw it"}]},{type:"user"}]}));
   const body = JSON.parse(data);
-  if (body.files) { globalThis.slow = body.text.includes("slow"); fs.writeFileSync(process.env.HOME + "/file", JSON.stringify(body.files)); return res.end("{}"); }
+  if (body.files) { globalThis.slow = body.text.includes("slow"); if (body.text.includes("mute")) globalThis.silent = 9; else if (body.text.includes("silent")) globalThis.silent ??= 1; fs.writeFileSync(process.env.HOME + "/file", JSON.stringify(body.files)); return res.end("{}"); }
   if (body.model) return res.end(JSON.stringify({id: body.model.variant || "default"}));
   if (req.url.includes("/low/")) return res.writeHead(503).end(JSON.stringify({message:"Variant unavailable for test/model: low"}));
   if (body.prompt.includes("quota")) return res.writeHead(503).end(JSON.stringify({message:"Free usage limit reached"}));
@@ -50,6 +51,9 @@ http.createServer(async (req, res) => {
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "file"), "utf8"))[0].uri, "data:image/png;base64,QUJD");
     for (let i = 0; i < 50 && !calls().at(-1)!.startsWith("DELETE"); i++) await new Promise(r => setTimeout(r, 50));
     assert.match(calls().at(-1)!, /^DELETE \/api\/session\//);
+    // An empty reply is asked for once more, and only once.
+    assert.equal((await oc.generate("test/model", "silent", undefined, "low", "QUJD")).text, "saw it");
+    await assert.rejects(oc.generate("test/model", "mute", undefined, "low", "QUJD"), /no reply/);
     // The answer is used while the model is still writing, and that session is stopped and deleted.
     const { firstObject } = await import("../src/providers.ts");
     const n = calls().length;

@@ -15,7 +15,8 @@ export const DEFAULTS = {
   maxElements: 150,
   /** Screenshot sent to image-capable models every round: width in pixels (0 = never send). */
   screenshotWidth: 1280,
-  /** Only for a request that seems stuck: ask again in parallel after this long and use the first answer (0 = off). */
+  /** OpenCode only: a model that takes much longer than it usually does is asked again in parallel, and the first answer counts.
+   * This long is waited while its usual time is not known yet (0 = never ask twice). */
   hedgeMs: 25_000,
   /** Actions accepted from one model reply. */
   maxActionsPerRound: 40,
@@ -27,6 +28,10 @@ export const DEFAULTS = {
   settleMs: 220,
   /** Longest wait for a new view after opening a link or pressing Return. */
   loadMs: 2500,
+  /** ... and only this long when nothing changes and nothing is loading. */
+  quietMs: 1200,
+  /** For models with short instructions: wait this much longer for the second look at what was entered. */
+  reviewWaitMs: 1500,
   /** After a click that changes nothing, look again after this long. */
   clickMs: 700,
   /** Longest deliberate wait the model may ask for (something has to finish first). */
@@ -51,6 +56,11 @@ export const DEFAULTS = {
   recentTaskHours: 72,
   /** Memory: lessons given to the model per round, and the score at which a lesson is dropped. */
   lessonsPerRound: 8,
+  /** Memory: facts about the user given to the model, and notes kept per conversation. */
+  factsAboutUser: 12,
+  /** Memory: rules learned about one model, given only to it. */
+  rulesPerModel: 4,
+  conversationNotes: 20,
   lessonDropScore: -2,
   /** Logs: days to keep. */
   logKeepDays: 14,

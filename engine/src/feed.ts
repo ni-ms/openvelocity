@@ -7,7 +7,7 @@ import type { Run } from "./orchestrator.ts";
 const INTERVAL = 50;
 /** The planner's own notes stay in the engine. The panel never shows them. */
 export function runView(run: Run) {
-  const { history: _history, log: _log, graph: _graph, ...view } = run;
+  const { history: _history, log: _log, graph: _graph, forgotten: _forgotten, ...view } = run;
   return view;
 }
 

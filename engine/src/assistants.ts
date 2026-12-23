@@ -12,7 +12,7 @@ import { imageType, levelOf, type Effort } from "./opencode-server.ts";
 
 export type AssistantKind = "claude-code" | "codex" | "antigravity";
 export interface Answer { text: string; inputTokens?: number; outputTokens?: number }
-interface Ask { model: string; system: string; user: string; effort: Effort; imagePng?: string; signal?: AbortSignal }
+interface Ask { model: string; system: string; user: string; effort: Effort; imagePng?: string; signal?: AbortSignal; /** Keep no process ready for another one like it. */ once?: boolean }
 
 const TOOL: Record<AssistantKind, { name: string; bin: () => string; signIn: string }> = {
   "claude-code": { name: "Claude Code", bin: () => process.env.OV_CLAUDE ?? "claude", signIn: "Run claude in a terminal and sign in." },
@@ -270,7 +270,7 @@ async function askClaude(q: Ask): Promise<Answer> {
   });
   try {
     const answer = await cancellable(work, q.signal, () => {});
-    keepWarm(q);
+    if (!q.once) keepWarm(q);
     return answer;
   } finally { proc.kill(); }
 }

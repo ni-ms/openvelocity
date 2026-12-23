@@ -17,6 +17,10 @@ export interface ProviderConfig {
   apiKey: string;
   model: string;
   thinking?: Thinking;
+  /** What a step usually takes this model, as far as known. */
+  usualMs?: number;
+  /** Asked only now and then: keep nothing ready for the next time. */
+  once?: boolean;
 }
 /** How long to think before each step. auto: quickly, and longer when something needs care. Otherwise a level of the chosen model. */
 export type Thinking = string;
@@ -33,7 +37,7 @@ export const ownLogin = (kind: string): boolean => kind === "opencode" || assist
 // OpenCode: a warm `opencode serve` (see opencode-server.ts), with the CLI as fallback. Uses the existing opencode login.
 
 /** Provider list from providers.json (engine folder), overridable by ~/.openvelocity/providers.json. */
-function loadPresets(): Record<string, { label: string; kind: ProviderConfig["kind"]; baseUrl: string; model: string; variants?: Record<string, string[]> }> {
+function loadPresets(): Record<string, { label: string; kind: ProviderConfig["kind"]; baseUrl: string; model: string; variants?: Record<string, string[]>; known?: Record<string, { style: "full" | "short"; usualMs?: number }> }> {
   const here = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "providers.json");
   const user = path.join(os.homedir(), ".openvelocity", "providers.json");
   for (const f of [user, here]) { try { return JSON.parse(fs.readFileSync(f, "utf8")).providers; } catch { /* next */ } }
@@ -93,8 +97,18 @@ export async function prepare(cfg: ProviderConfig, system: string): Promise<void
 export function chat(cfg: ProviderConfig, system: string, user: string, signal?: AbortSignal, imagePng?: string, effort: ocServer.Effort = "careful", onSlow?: () => void): Promise<ChatResult> {
   const timeout = AbortSignal.timeout(90000);
   signal = signal ? AbortSignal.any([timeout, signal]) : timeout;
+  const pace = `${cfg.kind}|${cfg.model}|${effort}|${system.length}`, t0 = performance.now();
   return timed("model.call", { kind: cfg.kind, model: cfg.model, effort, image: Boolean(imagePng), promptChars: system.length + user.length },
-    () => hedged((s) => chatRaw(cfg, system, user, s, imagePng, effort), cfg.kind === "opencode" ? config.hedgeMs : 0, signal!, onSlow), (r) => ({ replyChars: r.text.length, inputTokens: r.inputTokens, outputTokens: r.outputTokens }));
+    () => hedged((s) => chatRaw(cfg, system, user, s, imagePng, effort), cfg.kind === "opencode" ? patience(pace, cfg.usualMs) : 0, signal!, onSlow).then((r) => { learnPace(pace, performance.now() - t0); return r; }), (r) => ({ replyChars: r.text.length, inputTokens: r.inputTokens, outputTokens: r.outputTokens }));
+}
+
+const paces = new Map<string, number[]>(); // how long the last answers to this kind of question took
+export function learnPace(key: string, ms: number): void { paces.set(key, [...(paces.get(key) ?? []), ms].slice(-9)); }
+/** How long to wait before asking again: well beyond the usual, because the same question can take a model 2 s or 40 s. */
+export function patience(key: string, usualMs?: number): number {
+  const known = [...(paces.get(key) ?? [])].sort((a, b) => a - b);
+  const usual = known.length >= 3 ? known[known.length >> 1] : usualMs;
+  return config.hedgeMs && usual ? Math.max(4000, usual * 2) : config.hedgeMs;
 }
 
 /** Model servers occasionally stall for many seconds. If the first request is slow, race a second one. */
@@ -124,7 +138,7 @@ async function chatRaw(cfg: ProviderConfig, system: string, user: string, signal
     // Warm HTTP server first; fall back to one-shot CLI if the server can't start.
     try {
       const r = await ocServer.generate(cfg.model || OPENCODE_DEFAULT_MODEL, `${system}\n\n${user}\n\n${JSON_ONLY}`, signal, effort, imagePng, firstObject);
-      if (r.text) return { text: r.text, ms: performance.now() - t0, inputTokens: r.inputTokens, outputTokens: r.outputTokens };
+      if (r.text) return { text: firstObject(r.text) ?? r.text, ms: performance.now() - t0, inputTokens: r.inputTokens, outputTokens: r.outputTokens };
     } catch (e) {
       if (signal?.aborted || (e instanceof ocServer.OpenCodeResponseError && !/^opencode (404|405)\b/.test(e.message))) throw e;
       log("model.fallback_cli", { error: e }, "warn");
@@ -132,7 +146,7 @@ async function chatRaw(cfg: ProviderConfig, system: string, user: string, signal
     return opencodeChat(cfg.model, system, user, signal, t0, imagePng);
   }
   if (assistants.isAssistant(cfg.kind)) {
-    const r = await assistants.ask(cfg.kind, { model: cfg.model, system: jsonOnly(system), user, effort, imagePng, signal });
+    const r = await assistants.ask(cfg.kind, { model: cfg.model, system: jsonOnly(system), user, effort, imagePng, signal, once: cfg.once });
     return { ...r, ms: performance.now() - t0 };
   }
   if (cfg.kind === "anthropic") {
@@ -152,12 +166,22 @@ async function chatRaw(cfg: ProviderConfig, system: string, user: string, signal
   return { text: j.choices?.[0]?.message?.content ?? "", ms: performance.now() - t0, inputTokens: j.usage?.prompt_tokens, outputTokens: j.usage?.completion_tokens };
 }
 
+/** Shell commands and paths often come with a backslash that JSON does not know, such as \\( in find. It is meant literally. */
+function parse(text: string): unknown {
+  try { return JSON.parse(text); }
+  catch (e) {
+    const fixed = text.replace(/\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})|\\/g, (m) => (m === "\\" ? "\\\\" : m));
+    if (fixed === text) throw e;
+    return JSON.parse(fixed);
+  }
+}
+
 export function extractJson(text: string): unknown {
   let body = text.trim();
   if (!body.startsWith("{")) body = body.match(/```(?:json)?\s*([\s\S]*?)```/)?.[1] ?? body; // fences inside a JSON string are content
   const start = body.indexOf("{"), end = body.lastIndexOf("}");
   if (start < 0 || end < start) throw new Error("model returned no JSON");
-  try { return JSON.parse(body.slice(start, end + 1)); }
+  try { return parse(body.slice(start, end + 1)); }
   catch (e) {
     // Several objects: consecutive steps (do the first, then look again), or one corrected after some prose.
     const found = jsonObjects(body);
@@ -191,7 +215,7 @@ function jsonObjects(text: string): { value: unknown; start: number; end: number
       else if (c === "}" && !--depth) { end = i + 1; break; }
     }
     let next = start + 1;
-    if (end > 0) try { out.push({ value: JSON.parse(text.slice(start, end)), start, end }); next = end; } catch { next = end; }
+    if (end > 0) try { out.push({ value: parse(text.slice(start, end)), start, end }); next = end; } catch { next = end; }
     start = text.indexOf("{", next);
   }
   return out;

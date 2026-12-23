@@ -5,8 +5,9 @@ export type PhaseKind = "look" | "think" | "act" | "load" | "wait" | "lookup" | 
 export interface Phase { kind: PhaseKind; ms: number; why?: string }
 export interface Now { kind: PhaseKind; since: number; why?: string }
 export interface Thought { phases?: Phase[]; check?: string; turn: number; t: number; ms: number; effort: string; app: string; image?: boolean; imageError?: string; say?: string; assumptions?: string[]; notes: string[]; plan: string[] }
+export interface Note { id: string; text: string; t: number; own?: boolean }
 export interface Session { id: string; request: string; state: string; at: number; last: string }
-export interface Run { /** A helper: the task it does a part of. */ parent?: string; title?: string; app?: string; id: string; request: string; state: string; steps: StepRun[]; startedAt: number; totalMs?: number; error?: string; summary?: string; messages: Message[]; thoughts?: Thought[]; now?: Now }
+export interface Run { /** A helper: the task it does a part of. */ parent?: string; title?: string; app?: string; id: string; request: string; state: string; steps: StepRun[]; startedAt: number; totalMs?: number; error?: string; summary?: string; messages: Message[]; thoughts?: Thought[]; now?: Now; /** What this chat keeps in mind. */ memory?: Note[]; /** What the last look back added, here and for later. */ remembered?: { t: number; notes: string[]; lasting: string[] } }
 export interface LiveState { on: boolean; ready: boolean; partial: string; heard: string; error: string }
 export interface Cursor { agent: string; name: string; color: number; x: number | null; y: number | null; state: string; label: string; mode: string; runId: string; owner: string; hidden?: boolean }
 

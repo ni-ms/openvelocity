@@ -32,6 +32,20 @@ Names from the screen are used only while recognition runs on this computer. The
 
 `changes.ts` treats the screen as things with a state. After each batch it pairs them with the ones before and tells the planner what is new, gone, selected, enabled or holds another value. Nothing is called new or gone when the element list was cut off. A click by coordinates is recorded with the name of what it was on. Together with `expect` (what should happen) and the second opinion (whether the request is met), this is the model of the world the planner works with.
 
+### Memory
+
+`Run.memory` is what one conversation keeps in mind. It is saved with the run and is part of `plannerContext`. The planner can add to it at any time with `remember`. The `lessons` table holds what lasts: `kind` is `user` for facts about the user, given to every task, or `lesson` for a technique, chosen by app and words and scored by how the tasks that used it ended.
+
+Planners rarely fill in an optional field, so memory does not depend on one. After each request `Orchestrator.reflect` asks the model, with `MEMORY_PROMPT` in `notes.ts`, for the new memory of the conversation and for anything worth keeping. It runs beside whatever comes next. `mergeNotes` keeps the user's own notes and whatever was added while the model answered. Web pages and screen text are in that record, so the prompt only accepts facts about the user from the user's own words.
+
+### What is learned per model
+
+`profiles.ts` keeps a profile for every model in the `models` table: how long its steps took, which of them were slips, and how it is instructed. `SYSTEM_PROMPT` holds the full instructions. `SHORT_PROMPT` is for models that overthink: they wrote thousands of hidden tokens to decide on one click, whatever thinking level was set, because they were told to plan ahead, compare and double-check. It asks for the next step only, and `GO` repeats that as the last line, where it counts most. Such a model also gets a shorter history, without remarks that merely say the screen changed.
+
+`learn` switches a slow model to short instructions, measures again and switches back if that did not help. Only steps with a quick thinking level count, because a slow level is a choice. A run keeps the instructions it started with. What is known beforehand is in `known` in `providers.json`. `reflect` can add a rule for the model (`kind` is `model`) after two slips in one request. Everything is looked up by model, so nothing reaches another one.
+
+These apply to every model, because they correct the app and not the model: texts are quoted in full (`recall`), since a command cut short looks mistyped and gets typed again, and steps held back when a batch is cut are named, so the next round goes on with them.
+
 ### Verification and recovery
 
 The planner proposes an observable condition for a batch in `expect`. The engine checks it against the initial observation, then against the updated one. Navigation ends a batch so the next plan can use fresh coordinates. Keyboard and mouse calls carry the observed app name. On macOS the native helper reads the focused window and lists other windows for switching. App selection resolves bundle file names, declared display names or unique whole-word prefixes, and accepts any of these as the running name. URL dispatch can use a named app or the current app when it registers HTTP and HTTPS.

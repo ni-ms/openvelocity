@@ -216,9 +216,11 @@ async function promptWithImage(model: string, variant: string, text: string, ima
   } finally {
     // Not tied to the caller's signal: the screenshot must not stay behind in session history.
     listeners.delete(sid);
+    // Stopped meanwhile, also between the two: don't start it again only for this.
+    const tidy = async (path: string, body: unknown, ms: number, method?: string) => { if (server) await call(path, body, AbortSignal.timeout(ms), method); };
     void (async () => {
-      if (running) await call(`${url}/interrupt`, {}, AbortSignal.timeout(3000)).catch(() => {});
-      await call(url, undefined, AbortSignal.timeout(5000), "DELETE");
+      if (running) await tidy(`${url}/interrupt`, {}, 3000).catch(() => {});
+      await tidy(url, undefined, 5000, "DELETE");
     })().catch((e) => log("opencode.cleanup_failed", { error: e }, "warn"));
   }
 }
@@ -228,7 +230,11 @@ export async function generate(model: string, prompt: string, signal?: AbortSign
   const levels = process.env.OV_PLANNER_EFFORT ? [process.env.OV_PLANNER_EFFORT, ""] : LEVELS[effort] ?? [effort, ""];
   const request = async (v: string) => {
     signal?.throwIfAborted();
-    if (imagePng) return promptWithImage(model, v, prompt, imagePng, signal, complete);
+    if (imagePng) {
+      const ask = () => promptWithImage(model, v, prompt, imagePng, signal, complete);
+      // Now and then a model ends without a word. That is no reason to give up a whole task.
+      return ask().catch((e) => { if (signal?.aborted || !/"no reply"$/.test(String(e?.message))) throw e; log("opencode.no_reply", { model }, "warn"); return ask(); });
+    }
     const sid = await session(model, v);
     return call(`/api/session/${sid}/generate`, { prompt }, signal);
   };
