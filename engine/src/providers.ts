@@ -19,6 +19,8 @@ export interface ProviderConfig {
   thinking?: Thinking;
   /** What a step usually takes this model, as far as known. */
   usualMs?: number;
+  /** Send this many at once and use the first answer: for free models whose time varies widely. */
+  race?: number;
   /** Asked only now and then: keep nothing ready for the next time. */
   once?: boolean;
 }
@@ -37,7 +39,7 @@ export const ownLogin = (kind: string): boolean => kind === "opencode" || assist
 // OpenCode: a warm `opencode serve` (see opencode-server.ts), with the CLI as fallback. Uses the existing opencode login.
 
 /** Provider list from providers.json (engine folder), overridable by ~/.openvelocity/providers.json. */
-function loadPresets(): Record<string, { label: string; kind: ProviderConfig["kind"]; baseUrl: string; model: string; variants?: Record<string, string[]>; known?: Record<string, { style: "full" | "short"; usualMs?: number }> }> {
+function loadPresets(): Record<string, { label: string; kind: ProviderConfig["kind"]; baseUrl: string; model: string; variants?: Record<string, string[]>; known?: Record<string, { style: "full" | "short"; usualMs?: number; race?: number }> }> {
   const here = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "providers.json");
   const user = path.join(os.homedir(), ".openvelocity", "providers.json");
   for (const f of [user, here]) { try { return JSON.parse(fs.readFileSync(f, "utf8")).providers; } catch { /* next */ } }
@@ -99,7 +101,7 @@ export function chat(cfg: ProviderConfig, system: string, user: string, signal?:
   signal = signal ? AbortSignal.any([timeout, signal]) : timeout;
   const pace = `${cfg.kind}|${cfg.model}|${effort}|${system.length}`, t0 = performance.now();
   return timed("model.call", { kind: cfg.kind, model: cfg.model, effort, image: Boolean(imagePng), promptChars: system.length + user.length },
-    () => hedged((s) => chatRaw(cfg, system, user, s, imagePng, effort), cfg.kind === "opencode" ? patience(pace, cfg.usualMs) : 0, signal!, onSlow).then((r) => { learnPace(pace, performance.now() - t0); return r; }), (r) => ({ replyChars: r.text.length, inputTokens: r.inputTokens, outputTokens: r.outputTokens }));
+    () => hedged((s) => chatRaw(cfg, system, user, s, imagePng, effort), cfg.kind === "opencode" ? patience(pace, cfg.usualMs) : 0, signal!, onSlow, cfg.kind === "opencode" ? cfg.race : 1).then((r) => { learnPace(pace, performance.now() - t0); return r; }), (r) => ({ replyChars: r.text.length, inputTokens: r.inputTokens, outputTokens: r.outputTokens }));
 }
 
 const paces = new Map<string, number[]>(); // how long the last answers to this kind of question took
@@ -112,13 +114,14 @@ export function patience(key: string, usualMs?: number): number {
 }
 
 /** Model servers occasionally stall for many seconds. If the first request is slow, race a second one. */
-export async function hedged<T>(send: (signal: AbortSignal) => Promise<T>, afterMs: number, signal: AbortSignal, onSlow?: () => void): Promise<T> {
-  if (!afterMs) return send(signal);
+export async function hedged<T>(send: (signal: AbortSignal) => Promise<T>, afterMs: number, signal: AbortSignal, onSlow?: () => void, atOnce = 1): Promise<T> {
+  if (!afterMs && atOnce < 2) return send(signal);
   const stops: AbortController[] = [];
   const attempt = () => { const c = new AbortController(); stops.push(c); return send(AbortSignal.any([signal, c.signal])); };
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const first = attempt();
+  const first = atOnce > 1 ? Promise.any(Array.from({ length: atOnce }, attempt)).catch((e) => { throw e.errors[0]; }) : attempt();
   try {
+    if (!afterMs) return await first;
     const slow = new Promise<"slow">((r) => { timer = setTimeout(() => r("slow"), afterMs); });
     const winner = await Promise.race([first.then((value) => ({ value })), slow]);
     if (winner !== "slow") return winner.value;

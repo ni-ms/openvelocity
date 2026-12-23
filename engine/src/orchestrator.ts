@@ -539,7 +539,8 @@ export class Orchestrator extends EventEmitter {
     const signal = this.aborts.get(run.id)!.signal;
     // Everything below that depends on the model: how it is instructed, what it takes, and what is learned about it.
     const style = this.profiles.style(cfg), short = style === "short", { system, go } = instructions(style), samples: Sample[] = [], slips: string[] = [];
-    cfg = { ...cfg, usualMs: this.profiles.get(cfg).usualMs };
+    const { usualMs, race } = this.profiles.get(cfg);
+    cfg = { ...cfg, usualMs };
     const quickly = ["quick", "low", "minimal", "none"];
     let latest: Sample | undefined; // none after a reply that was allowed to think longer: those are not compared
     const slip = (what: string) => { slips.push(what); if (latest) latest.slip = true; };
@@ -724,7 +725,7 @@ export class Orchestrator extends EventEmitter {
         void review.then((p) => { if (p && !decided && !round.signal.aborted) { problem = p; round.abort(); } });
         try {
           const asked = performance.now();
-          r = await chat(cfg, system, user, roundSignal, obs.image, effort, () => clock.explain("The model seemed stuck, so it was asked again."));
+          r = await chat({ ...cfg, race }, system, user, roundSignal, obs.image, effort, () => clock.explain("The model seemed stuck, so it was asked again."));
           latest = quickly.includes(effort) ? { ms: Math.round(performance.now() - asked) } : undefined;
           if (latest) samples.push(latest);
           if (entered) { clock.start("check", "A second look at what was just entered."); await Promise.race([review, sleep(short ? config.reviewWaitMs : 5000)]); }

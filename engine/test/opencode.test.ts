@@ -23,6 +23,8 @@ http.createServer(async (req, res) => {
     for (const delta of ['{"a"', ':1}', ' and more']) globalThis.feed.write("data: " + JSON.stringify({type:"session.text.delta",data:{sessionID:req.url.split("/")[4],delta}}) + "\\n\\n");
     return;
   }
+  if (req.url.startsWith("/api/websearch/provider")) return res.end(JSON.stringify({data: (globalThis.asked = (globalThis.asked ?? 0) + 1) > 1 ? [{id:"down"},{id:"up"}] : []}));
+  if (req.url.startsWith("/api/websearch")) { const q = JSON.parse(data); return q.providerID === "down" ? res.writeHead(503).end("{}") : res.end(JSON.stringify({data:{providerID:"up",results:[{url:"https://example.org",title:"T",content:q.query}]}})); }
   if (req.url.startsWith("/api/model")) return res.end(JSON.stringify({data:[{providerID:"test",id:"model",name:"Test Model",variants:[{id:"max"},{id:"low"}],capabilities:{input:["text","image"]}},{providerID:"test",id:"plain",capabilities:{input:["text"]}}]}));
   if (req.method === "DELETE" || req.url.endsWith("/wait") || req.url.endsWith("/interrupt")) return res.writeHead(204).end();
   if (req.url.includes("/message") && globalThis.silent-- > 0) return res.end(JSON.stringify({data:[{type:"assistant",content:[]}]}));
@@ -54,6 +56,12 @@ http.createServer(async (req, res) => {
     // An empty reply is asked for once more, and only once.
     assert.equal((await oc.generate("test/model", "silent", undefined, "low", "QUJD")).text, "saw it");
     await assert.rejects(oc.generate("test/model", "mute", undefined, "low", "QUJD"), /no reply/);
+    // Search goes straight to the service. One that is down is skipped, also the next time.
+    const { webSearch } = await import("../src/research.ts");
+    assert.deepEqual(await webSearch("cats"), [{ title: "T", url: "https://example.org", snippet: "cats" }]);
+    const before = calls().length;
+    await webSearch("dogs");
+    assert.equal(calls().length, before + 1);
     // The answer is used while the model is still writing, and that session is stopped and deleted.
     const { firstObject } = await import("../src/providers.ts");
     const n = calls().length;

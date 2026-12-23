@@ -1,5 +1,5 @@
 {
-  "_comment": "Model providers shown in Settings. kind: openai (OpenAI-compatible chat completions), anthropic, opencode, or an assistant signed in on this computer (claude-code, codex, antigravity). An empty model means the assistant's own default. variants: reasoning levels a model accepts although OpenCode does not list them; the planner uses \"minimal\" for ordinary steps. known: what was measured about a model beforehand (style short: it overthinks with full instructions); the app learns the rest by itself. Add your own entries here; a matching file at ~/.openvelocity/providers.json overrides this one.",
+  "_comment": "Model providers shown in Settings. kind: openai (OpenAI-compatible chat completions), anthropic, opencode, or an assistant signed in on this computer (claude-code, codex, antigravity). An empty model means the assistant's own default. variants: reasoning levels a model accepts although OpenCode does not list them; the planner uses \"minimal\" for ordinary steps. known: what was measured about a model beforehand (style short: it overthinks with full instructions; race: ask this many times at once and use the first answer, for free models whose time varies widely); the app learns the rest by itself. Add your own entries here; a matching file at ~/.openvelocity/providers.json overrides this one.",
   "providers": {
     "opencode": {
       "label": "OpenCode",
@@ -8,8 +8,8 @@
       "model": "opencode-go/subq-savant-1.4-free",
       "variants": { "opencode-go/subq-savant-1.4-free": ["minimal"] },
       "known": {
-        "opencode-go/subq-savant-1.4-free": { "style": "short", "usualMs": 4000 },
-        "opencode/subq-savant-1.4-free": { "style": "short", "usualMs": 4000 }
+        "opencode-go/subq-savant-1.4-free": { "style": "short", "usualMs": 4000, "race": 2 },
+        "opencode/subq-savant-1.4-free": { "style": "short", "usualMs": 4000, "race": 2 }
       }
     },
     "claude-code": {

@@ -6,7 +6,7 @@ Status (2026-12-21): **v0.1 runs on macOS.**
 
 Tauri starts the Node engine. A request goes through `server.ts` and `orchestrator.ts`. Each round reads the foreground accessibility tree over a persistent Python MCP process. Models that accept images also receive a screenshot every round. The engine sends bounded history, contextual lessons and the current observation to the planner. It executes the returned batch sequentially and observes again before completion. Read-only answers need no input actions.
 
-The OpenCode planner uses a local server with a separate planner profile and no requested tool permissions. Unsupported reasoning variants fall back to the provider default. Background search uses a separate OpenCode CLI invocation. See the [README](../README.md#planner-and-diagnostics) for measurements and configuration.
+The OpenCode planner uses a local server with a separate planner profile and no requested tool permissions. Unsupported reasoning variants fall back to the provider default. Web search calls the search services of that server directly (`search` in `opencode-server.ts`), without a model in between, which takes about half a second. If an older OpenCode has none, a model with a search tool does it through the CLI, which takes ten seconds or more. See the [README](../README.md#planner-and-diagnostics) for measurements and configuration.
 
 ### The panel window
 
@@ -42,7 +42,7 @@ Planners rarely fill in an optional field, so memory does not depend on one. Aft
 
 `profiles.ts` keeps a profile for every model in the `models` table: how long its steps took, which of them were slips, and how it is instructed. `SYSTEM_PROMPT` holds the full instructions. `SHORT_PROMPT` is for models that overthink: they wrote thousands of hidden tokens to decide on one click, whatever thinking level was set, because they were told to plan ahead, compare and double-check. It asks for the next step only, and `GO` repeats that as the last line, where it counts most. Such a model also gets a shorter history, without remarks that merely say the screen changed.
 
-`learn` switches a slow model to short instructions, measures again and switches back if that did not help. Only steps with a quick thinking level count, because a slow level is a choice. A run keeps the instructions it started with. What is known beforehand is in `known` in `providers.json`. `reflect` can add a rule for the model (`kind` is `model`) after two slips in one request. Everything is looked up by model, so nothing reaches another one.
+`learn` switches a slow model to short instructions, measures again and switches back if that did not help. Only steps with a quick thinking level count, because a slow level is a choice. A run keeps the instructions it started with. What is known beforehand is in `known` in `providers.json`. `race` there sends each planner request several times at once and uses the first answer. It is never learned, because it multiplies the requests: it is only meant for free models whose time varies widely, such as SubQ Savant. `reflect` can add a rule for the model (`kind` is `model`) after two slips in one request. Everything is looked up by model, so nothing reaches another one.
 
 These apply to every model, because they correct the app and not the model: texts are quoted in full (`recall`), since a command cut short looks mistyped and gets typed again, and steps held back when a batch is cut are named, so the next round goes on with them.
 

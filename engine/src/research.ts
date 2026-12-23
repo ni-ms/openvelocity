@@ -2,9 +2,9 @@
 // the user's screen. Used to learn unfamiliar software ("how to X in Y") and read documentation.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
-import { SANDBOX } from "./opencode-server.ts";
+import { SANDBOX, search } from "./opencode-server.ts";
 import { OPENCODE_DEFAULT_MODEL } from "./providers.ts";
-import { timed } from "./log.ts";
+import { log, timed } from "./log.ts";
 import { checkUrl } from "./url.ts";
 const UA = "Mozilla/5.0 (compatible; OpenVelocity/0.1; +local desktop agent)";
 
@@ -13,15 +13,26 @@ const decode = (s: string) => s.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").r
 
 export interface Hit { title: string; url: string; snippet: string }
 
-/** Web search through opencode's own web-search tool (uses the user's opencode login). */
+/** Web search through opencode (uses the user's opencode login). */
 export function webSearch(query: string, signal?: AbortSignal): Promise<Hit[]> {
   return timed("research.search", { query }, () => webSearchRaw(query, signal), (h) => h.map((x) => x.url));
 }
 
 async function webSearchRaw(query: string, signal?: AbortSignal): Promise<Hit[]> {
   signal?.throwIfAborted();
+  try { return (await search(query, signal)).map(toHit).filter((h) => /^https?:/.test(h.url)).slice(0, 5); }
+  catch (e) {
+    signal?.throwIfAborted();
+    log("research.no_direct_search", { error: e }, "warn"); // an older opencode: let a model use its search tool, which is slow
+  }
   const hits = await opencodeSearch(query, signal, "low");
   return hits.length || signal?.aborted ? hits : opencodeSearch(query, signal, "low"); // empty answers are often a one-off
+}
+
+/** The start of a page's content usually has the answer. Links and table rules only take up room. */
+export function toHit(r: { title?: string; url: string; content?: string }): Hit {
+  const text = String(r.content ?? "").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\|[\s|:-]*\|/g, " | ").replace(/\u00ad/g, "").replace(/\s*\.\.\.\s*/g, " ... ").replace(/[#*]{1,}/g, "").replace(/\s+/g, " ").trim();
+  return { title: decode(String(r.title ?? r.url)).slice(0, 120), url: r.url, snippet: text.slice(0, 450) };
 }
 
 /** "title | url | tip" lines -> hits. */

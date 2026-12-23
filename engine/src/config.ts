@@ -43,7 +43,7 @@ export const DEFAULTS = {
   pathRadius: 8,
   regionCoverage: 0.01,
   /** Characters of research results / page text passed to the model. */
-  researchChars: 1800,
+  researchChars: 2800,
   readChars: 3500,
   /** Live mode: wait this long for the rest of an unfinished sentence. */
   waitForRestMs: 4000,

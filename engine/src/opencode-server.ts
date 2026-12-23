@@ -31,7 +31,7 @@ export function preparePlanner(): void {
   if (!fs.existsSync(file)) fs.writeFileSync(file, current, { flag: "wx", mode: 0o600 });
   else if (outdated.includes(fs.readFileSync(file, "utf8"))) fs.writeFileSync(file, current);
 }
-const BIN = process.env.OV_OPENCODE ?? "opencode";
+const bin = () => process.env.OV_OPENCODE ?? "opencode";
 
 interface Server { proc: ChildProcess; base: string; auth: string }
 
@@ -58,7 +58,7 @@ async function start(): Promise<Server> {
   preparePlanner();
   const port = await freePort();
   return new Promise((resolve, reject) => {
-    const proc = spawn(BIN, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], { cwd: PLANNER_DIR, stdio: ["ignore", "pipe", "pipe"] });
+    const proc = spawn(bin(), ["serve", "--hostname", "127.0.0.1", "--port", String(port)], { cwd: PLANNER_DIR, stdio: ["ignore", "pipe", "pipe"] });
     live = proc;
     let out = "", password = "", listening = false, ready = false;
     const timer = setTimeout(() => { proc.kill(); reject(new Error("opencode serve did not start within 20 seconds")); }, 20000);
@@ -225,6 +225,33 @@ async function promptWithImage(model: string, variant: string, text: string, ima
   }
 }
 
+export interface Found { title?: string; url: string; content?: string }
+let searchers: string[] | undefined; // the search services OpenCode offers, the one that worked last first
+/** OpenCode's web search without a model in between: well under a second instead of ten or more. */
+export async function search(query: string, signal?: AbortSignal): Promise<Found[]> {
+  fs.mkdirSync(SANDBOX, { recursive: true, mode: 0o700 });
+  const at = "?location%5Bdirectory%5D=" + encodeURIComponent(SANDBOX);
+  const within = (ms: number) => AbortSignal.any([AbortSignal.timeout(ms), ...(signal ? [signal] : [])]);
+  for (let i = 0; !searchers?.length && i < 15; i++) { // the list fills in shortly after the server starts
+    if (i) await new Promise((r) => setTimeout(r, 200));
+    const list = await call(`/api/websearch/provider${at}`, undefined, within(5000), "GET");
+    searchers = Array.isArray(list) ? list.map((p: any) => String(p.id)) : [];
+  }
+  if (!searchers?.length) throw new Error("opencode offers no web search");
+  let failed: unknown, answered = false;
+  for (const id of [...searchers]) {
+    try {
+      const { results } = await call(`/api/websearch${at}`, { query, providerID: id }, within(8000));
+      answered = true;
+      if (!results?.length) continue;
+      searchers = [id, ...searchers.filter((x) => x !== id)];
+      return results;
+    } catch (e) { signal?.throwIfAborted(); failed = e; }
+  }
+  if (!answered) throw failed;
+  return [];
+}
+
 /** One planner reply, with an optional screenshot. Does not add to any lasting session history. */
 export async function generate(model: string, prompt: string, signal?: AbortSignal, effort: Effort = "careful", imagePng?: string, complete?: (text: string) => string | undefined): Promise<{ text: string; inputTokens: number; outputTokens: number }> {
   const levels = process.env.OV_PLANNER_EFFORT ? [process.env.OV_PLANNER_EFFORT, ""] : LEVELS[effort] ?? [effort, ""];
@@ -267,5 +294,5 @@ export async function warm(model: string): Promise<number> {
 
 export function stop(): void {
   live?.kill(); live = null;
-  server = null; feed = null; sessions.clear(); imageSupport.clear();
+  server = null; feed = null; sessions.clear(); imageSupport.clear(); searchers = undefined;
 }

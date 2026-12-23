@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { extractJson, hedged, learnPace, patience } from "../src/providers.ts";
 import { recall } from "../src/orchestrator.ts";
+import { toHit } from "../src/research.ts";
 import { config } from "../src/config.ts";
 import { imageType } from "../src/opencode-server.ts";
 import { simplify, type Pt } from "../src/draw.ts";
@@ -179,4 +180,21 @@ test("the model is told the whole text it typed, the panel a short one", () => {
   assert.equal(recall({ do: "type", text }, new Map()), `Type ${JSON.stringify(text)}`);
   assert.match(recall({ do: "paste", text: "a".repeat(900) }, new Map()), /^Paste "a{300}" and the remaining 600 characters$/);
   assert.equal(recall({ do: "key", keys: "return" }, new Map()), "Press return");
+});
+
+test("racing: the first good answer counts, the rest is cancelled, and one failure does not matter", async () => {
+  const live = new AbortController().signal, signals: AbortSignal[] = [];
+  const send = async (s: AbortSignal) => { const n = signals.push(s); await wait(n === 1 ? 5000 : 10, s); return n; };
+  assert.equal(await hedged(send, 0, live, undefined, 2), 2);
+  assert.ok(signals.length === 2 && signals.every((s) => s.aborted));
+  let n = 0;
+  assert.equal(await hedged(async () => { if (++n === 1) throw new Error("no reply"); return "ok"; }, 1000, live, undefined, 2), "ok");
+  await assert.rejects(hedged(async () => { throw new Error("limit reached"); }, 0, live, undefined, 2), /limit reached/);
+});
+
+test("search results are cut down to what can hold the answer", () => {
+  const h = toHit({ url: "https://example.org/a", title: "Weather &amp; more", content: "# Title\n\n| High | Low |\n| --- | --- |\n| 66 | 50 |\n\n...\n\nSee [the table](https://example.org/very/long) " + "x".repeat(900) });
+  assert.equal(h.title, "Weather & more");
+  assert.match(h.snippet, /^Title \| High \| Low \| .*66 \| 50 .*See the table x+$/);
+  assert.equal(h.snippet.length, 450);
 });

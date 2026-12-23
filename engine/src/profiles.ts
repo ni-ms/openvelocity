@@ -17,6 +17,8 @@ export interface Profile {
   /** Its usual time with full instructions, when short ones were tried. */
   before?: number;
   usualMs?: number;
+  /** Not learned: it multiplies the requests, so it is only set for models known to be free. */
+  race?: number;
   full: Sample[]; short: Sample[];
 }
 const ENOUGH = 6, KEEP = 20, SLOW_MS = 10_000;
@@ -45,7 +47,7 @@ export class Profiles {
   get(cfg: Pick<ProviderConfig, "kind" | "model">): Profile {
     const known = Object.values(PRESETS).find((p) => p.kind === cfg.kind && p.known?.[cfg.model])?.known?.[cfg.model];
     const start: Profile = { choice: "auto", style: known?.style ?? "full", ...(known ? { why: "start" as const, usualMs: known.usualMs } : {}), full: [], short: [] };
-    try { return { ...start, ...JSON.parse(this.memory.model(modelKey(cfg)) ?? "{}") }; } catch { return start; }
+    try { return { ...start, ...JSON.parse(this.memory.model(modelKey(cfg)) ?? "{}"), race: known?.race }; } catch { return { ...start, race: known?.race }; }
   }
   style(cfg: Pick<ProviderConfig, "kind" | "model">): Style { const p = this.get(cfg); return p.choice === "auto" ? p.style : p.choice; }
   /** Returns whether the instructions changed. */
